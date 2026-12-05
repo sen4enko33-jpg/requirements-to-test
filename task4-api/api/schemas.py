@@ -48,6 +48,8 @@ class AskResponse(BaseModel):
     run_id: str = Field(description="Id of the trace of this request.")
     prompt_version: str
     model: str
+    cached: bool = Field(False, description="True: the answer came from the cache; usage is then zero (nothing was spent).")
+    cached_run_id: str | None = Field(None, description="For a cached answer: the run id of the request that made it.")
 
 
 class ErrorResponse(BaseModel):

@@ -5,6 +5,8 @@
   OPENROUTER_API_KEY  the key of the model (as in task 3)
   TASK3_AGENT_DIR   where the agent of task 3 is (default ../task3-agent)
   API_TRACE_DIR     one JSONL trace per request (default task4-api/traces, not in git)
+  REDIS_URL         the cache (later also the rate limit and the jobs); default redis://localhost:6379/0
+  CACHE_TTL_S       how long a cached answer lives (default 86400 = 24 h)
 """
 from __future__ import annotations
 
@@ -55,6 +57,8 @@ class Settings:
     api_keys: dict[str, str] = field(default_factory=dict)      # key -> client_id
     model_key: str = ""
     trace_dir: Path = ROOT / "traces"
+    redis_url: str = "redis://localhost:6379/0"
+    cache_ttl_s: int = 86400
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -62,4 +66,6 @@ class Settings:
         load_dotenv(REPO / ".env")
         return cls(api_keys=parse_api_keys(os.environ.get("API_KEYS")),
                    model_key=(os.environ.get("OPENROUTER_API_KEY") or "").strip(),
-                   trace_dir=Path(os.environ.get("API_TRACE_DIR", ROOT / "traces")))
+                   trace_dir=Path(os.environ.get("API_TRACE_DIR", ROOT / "traces")),
+                   redis_url=os.environ.get("REDIS_URL", "redis://localhost:6379/0"),
+                   cache_ttl_s=int(os.environ.get("CACHE_TTL_S", 86400)))

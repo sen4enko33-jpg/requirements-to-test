@@ -20,8 +20,8 @@ from fastapi import Depends, FastAPI, Header, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from .runtime import Runtime, build_runtime, run_question
-from .schemas import AskRequest, AskResponse, ErrorResponse, ToolCallInfo, Usage
+from .runtime import Runtime, answer, build_runtime
+from .schemas import AskRequest, AskResponse, ErrorResponse
 from .settings import Settings
 from .sse import event_stream
 
@@ -70,13 +70,12 @@ def create_app(settings: Settings | None = None,
     @app.get("/health")
     async def health(rt: Runtime = Depends(get_runtime)) -> dict:
         return {"status": "ok", "model": getattr(rt.model, "name", None), "prompt_version": rt.prompt_version,
-                "tms_mcp": rt.mcp is not None}
+                "tms_mcp": rt.mcp is not None, "cache": rt.cache.redis is not None}
 
     @app.post("/v1/ask", response_model=AskResponse)
     async def ask(body: AskRequest, client_id: str = Depends(require_client), rt: Runtime = Depends(get_runtime),
                   model=Depends(get_model)) -> AskResponse:
-        result, _ = await run_question(rt, model, body.question, client_id)
-        return to_response(result, rt, model)
+        return await answer(rt, model, body.question, client_id)
 
     @app.post("/v1/ask/stream", response_class=StreamingResponse,
               responses={200: {"content": {"text/event-stream": {}},
@@ -86,23 +85,12 @@ def create_app(settings: Settings | None = None,
         """The same question as /v1/ask, answered as Server-Sent Events while the agent works. The key and the body are
         checked before the stream starts: 401 and 422 are ordinary JSON responses."""
         async def run(on_event) -> dict:
-            result, _ = await run_question(rt, model, body.question, client_id, on_event=on_event)
-            return to_response(result, rt, model).model_dump()
+            return (await answer(rt, model, body.question, client_id, on_event=on_event)).model_dump()
 
         return StreamingResponse(event_stream(run), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
     return app
-
-
-def to_response(result, rt: Runtime, model) -> AskResponse:
-    u = result.usage
-    return AskResponse(
-        answer=result.answer, complete=result.complete, stop_reason=result.stop_reason,
-        usage=Usage(steps=u["steps"], tool_calls=u["tool_calls"], tokens_in=u["tokens_in"], tokens_out=u["tokens_out"],
-                    cost_usd=u["cost_usd"], elapsed_s=u["elapsed_s"]),
-        tool_calls=[ToolCallInfo(name=c["name"], ok=c["ok"], error_kind=c["error_kind"]) for c in result.tool_calls],
-        run_id=result.run_id, prompt_version=rt.prompt_version, model=getattr(model, "name", "?"))
 
 
 # --- dependencies (module level, so the tests can override them by identity)

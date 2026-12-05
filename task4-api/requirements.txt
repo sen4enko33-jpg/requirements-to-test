@@ -3,3 +3,5 @@
 fastapi==0.165.1
 uvicorn==0.54.0
 httpx==0.28.1            # also the test client of FastAPI
+redis==8.2.0             # cache, rate limit, jobs (redis.asyncio)
+fakeredis==2.41.0        # tests only: Redis in memory, no server

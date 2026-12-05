@@ -4,11 +4,11 @@ The agent of task 3 (`../task3-agent`, which searches the corpus of task 2) behi
 API imports the agent as it is and wraps it.
 
 ```
-client -> POST /v1/ask (X-API-Key) -> agent of task 3 (async loop) -> JSON answer
+client -> POST /v1/ask (X-API-Key) -> cache (Redis) -> agent of task 3 (async loop) -> JSON answer / SSE stream
 ```
 
-Status: step 1.3 of the case (FastAPI endpoints, schemas, API keys, SSE stream). Cache, rate limit, background jobs and
-deployment come in the next sub-steps.
+Status: step 1.4 of the case (FastAPI endpoints, schemas, API keys, SSE stream, cache in Redis). Rate limit, background
+jobs and deployment come in the next sub-steps.
 
 ## Run
 
@@ -72,6 +72,41 @@ Errors are JSON with `error` and `detail`:
 | 500 `internal_error` | an unexpected error; the client gets no details, the server log has the traceback |
 
 A partial answer (a limit of task 3 or the model service down) is 200 with `complete: false` and the `stop_reason`.
+
+## Cache of answers (Redis)
+
+An answer is stored in Redis (`REDIS_URL`, TTL `CACHE_TTL_S`, default 24 h) and the same question is answered from it
+without a model call: `cached: true`, `usage` all zero, `cached_run_id` = the request that made the answer. In the
+stream a hit is `start` (`cached: true`) followed by `done`.
+
+**The key** (`api/cache.py`) is a SHA-256 of everything the answer depends on:
+
+| part | why |
+|---|---|
+| the question, normalised (NFKC, case, spaces, punctuation at the end) | `How many days?` and `how many days` are one question; other words are another question |
+| the model, `temperature`, `max_tokens` | another model writes another answer |
+| the system prompt version **and** a hash of its text | a new prompt must not get answers of the old one, even if the file was edited without a new version |
+| a hash of the tool schemas and descriptions (MCP server version included) | the tools steer what the agent searches |
+| a hash of all passages of the corpus | a re-built corpus is new data |
+| the limits of a request | `max_steps` and the budgets can change how far the agent gets |
+
+### What is not cached, and why
+
+| not cached | why |
+|---|---|
+| errors and partial answers (`complete: false`: limits, the model service down, a tool failed, fault injection) | the failure is temporary; a stored "the service is unavailable" would be served for 24 h after the service is back |
+| answers that used the TMS (`list_test_cases`, `get_test_case`) | live data: a new test case would not appear until the TTL ends |
+| anything about a change: a request that asks for a test case is **not read from and not written to** the cache; an answer in which the agent called `create_test_ticket` (even refused) is not stored | a cached answer to "create a test case" would report a change that did not happen in this request, or hide one that did; and once a person confirms changes through the API (step 3), the result depends on their answer, not only on the question |
+| (when it comes) anything personal: the memory of a user, the TMS rows of a team | an answer built from one user's memory or one team's rows must not be served to another. Today the API has no memory, the TMS answers are not cached, and the corpus is the same for every client, so one shared cache is safe |
+
+Only an answer that finished normally (`stop_reason: answered`) and used no tool except the corpus reads
+(`search_corpus`, `get_passage`, `list_documents`), all of them successful, is stored.
+
+**Redis down**: the server starts and answers without the cache (`/health` shows `"cache": false`, the log says why);
+a read or write error during a request is logged and skipped, never a 500.
+
+**Known limit**: two identical questions at the same moment both miss and both run the agent (no lock). The cost is one
+extra answer; a lock would make the second request wait for the first.
 
 ## How it works
 

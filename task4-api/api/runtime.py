@@ -7,16 +7,22 @@ message for the idempotency key), the tool registry bound to it, the trace, the 
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import logging
 import sys
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
 from typing import Any
 
 import yaml
 
+from .cache import AnswerCache, cache_key, cacheable, may_use_cache, sha
+from .schemas import AskResponse, ToolCallInfo, Usage
 from .settings import Settings, import_task3
 
 TASK3 = import_task3()
+log = logging.getLogger("api")
 
 from agent.confirm import deny_all  # noqa: E402
 from agent.limits import Limits  # noqa: E402
@@ -49,11 +55,28 @@ class Runtime:
     model: Any = None                     # the agent's ChatModel (None in tests: they give one through dependency_overrides)
     tms: Tms | None = None
     mcp: Any = None                       # McpConnection, or None when the server did not start
+    cache: AnswerCache = field(default_factory=lambda: AnswerCache(None))
     closers: list = field(default_factory=list)
 
     @property
     def prompt_version(self) -> str:
         return str(self.cfg.get("system_prompt", "?"))
+
+    @cached_property
+    def corpus_version(self) -> str:
+        """A hash of every passage (id and text): a re-built or changed corpus is a new cache key."""
+        h = hashlib.sha256()
+        for cid in sorted(self.corpus.chunks):
+            h.update(cid.encode("utf-8"))
+            h.update(self.corpus.chunks[cid].get("text", "").encode("utf-8"))
+        return h.hexdigest()
+
+    def fingerprint(self, tools: ToolRegistry, model) -> dict:
+        """Everything an answer depends on besides the question (api/cache.py)."""
+        m = self.cfg.get("model", {})
+        return {"model": getattr(model, "name", "?"), "temperature": m.get("temperature"), "max_tokens": m.get("max_tokens"),
+                "prompt_version": self.prompt_version, "prompt": sha(self.system_prompt), "tools": sha(tools.schemas()),
+                "corpus": self.corpus_version, "limits": vars(self.limits)}
 
     def tools(self, session: Session) -> ToolRegistry:
         """The tools of one request, bound to its session. Test cases are written only through the MCP server."""
@@ -86,24 +109,87 @@ async def build_runtime(settings: Settings) -> Runtime:
     await asyncio.to_thread(corpus.warm_up)                           # search models load now, not in the first request
     tms = Tms()
     mcp = await asyncio.to_thread(open_server, cfg, "tms", tms.path)
+    redis = await connect_redis(settings.redis_url)
     rt = Runtime(cfg, corpus, load_system_prompt(cfg["system_prompt"]), Limits.from_config(cfg["limits"]),
-                 settings.trace_dir, model=make_model(cfg, settings.model_key, client=client), tms=tms, mcp=mcp)
-    rt.closers = [client.close, tms.close] + ([lambda: asyncio.to_thread(mcp.close)] if mcp else [])
+                 settings.trace_dir, model=make_model(cfg, settings.model_key, client=client), tms=tms, mcp=mcp,
+                 cache=AnswerCache(redis, settings.cache_ttl_s))
+    await asyncio.to_thread(lambda: rt.corpus_version)                # hash the passages once, before the first request
+    rt.closers = [client.close, tms.close] + ([lambda: asyncio.to_thread(mcp.close)] if mcp else []) + (
+        [redis.aclose] if redis is not None else [])
     return rt
 
 
-async def run_question(rt: Runtime, model, question: str, client_id: str, on_event=None) -> tuple[AgentResult, Trace]:
-    """One question of one client. Changes are declined (deny_all): a person confirming them through the API is step 3.
-    on_event: the events of the agent (agent/loop.py) for the SSE stream; the first one is `start` with the run id.
-    A request cancelled from outside (the client of a stream went away) ends its trace with stop_reason cancelled."""
+async def connect_redis(url: str):
+    """A redis.asyncio client, or None when Redis does not answer: the server then runs without the cache (and says so)."""
+    from redis.asyncio import Redis
+    redis = Redis.from_url(url, socket_connect_timeout=2, socket_timeout=2)
+    try:
+        await redis.ping()
+    except Exception as e:                                            # noqa: BLE001
+        log.warning("Redis at %s does not answer (%s: %s): running without the cache", url, type(e).__name__, e)
+        await redis.aclose()
+        return None
+    return redis
+
+
+def to_response(result: AgentResult, rt: Runtime, model, **extra) -> AskResponse:
+    u = result.usage
+    return AskResponse(
+        answer=result.answer, complete=result.complete, stop_reason=result.stop_reason,
+        usage=Usage(steps=u["steps"], tool_calls=u["tool_calls"], tokens_in=u["tokens_in"], tokens_out=u["tokens_out"],
+                    cost_usd=u["cost_usd"], elapsed_s=u["elapsed_s"]),
+        tool_calls=[ToolCallInfo(name=c["name"], ok=c["ok"], error_kind=c["error_kind"]) for c in result.tool_calls],
+        run_id=result.run_id, prompt_version=rt.prompt_version, model=getattr(model, "name", "?"), **extra)
+
+
+async def answer(rt: Runtime, model, question: str, client_id: str, on_event=None) -> AskResponse:
+    """One question of one client, through the cache: a stored answer is returned without a model call; a new answer is
+    stored when api/cache.py allows it. Every request has its trace, a cache hit too (event cache, hit true)."""
     trace = Trace(rt.trace_dir)
     session = Session(run_id=trace.run_id, request=question)
+    tools = rt.tools(session)
     trace.log("api", client_id=client_id, prompt_version=rt.prompt_version, stream=on_event is not None)
+    use_cache = rt.cache.redis is not None and may_use_cache(question)
+    key = cache_key(question, rt.fingerprint(tools, model)) if use_cache else None
+    if key is not None:
+        hit = await rt.cache.get(key)
+        if hit is not None:
+            trace.log("cache", hit=True, key=key[-16:], cached_run_id=hit.get("run_id"))
+            trace.log("stop", stop_reason="answered", complete=True, answer=hit.get("answer"), cached=True)
+            payload = {**hit, "run_id": trace.run_id, "cached": True, "cached_run_id": hit.get("run_id"),
+                       "usage": Usage(steps=0, tool_calls=0, tokens_in=0, tokens_out=0, cost_usd=0.0,
+                                      elapsed_s=0.0).model_dump()}
+            if on_event is not None:
+                await on_event("start", {"run_id": trace.run_id, "model": payload.get("model"),
+                                         "prompt_version": payload.get("prompt_version"), "cached": True})
+            return AskResponse(**payload)
+    result, _ = await run_question(rt, model, question, client_id, on_event, trace=trace, session=session, tools=tools)
+    response = to_response(result, rt, model)
+    if key is not None:
+        ok, why = cacheable(result)
+        stored = ok and await rt.cache.put(key, response.model_dump(exclude={"cached", "cached_run_id"}))
+        trace.log("cache", hit=False, key=key[-16:], stored=bool(stored), reason=why or None)
+    elif rt.cache.redis is not None:
+        trace.log("cache", hit=False, stored=False, reason="the request asks for a change: not read from or written to the cache")
+    return response
+
+
+async def run_question(rt: Runtime, model, question: str, client_id: str, on_event=None, trace: Trace | None = None,
+                       session: Session | None = None, tools: ToolRegistry | None = None) -> tuple[AgentResult, Trace]:
+    """The agent for one question. Changes are declined (deny_all): a person confirming them through the API is step 3.
+    on_event: the events of the agent (agent/loop.py) for the SSE stream; the first one is `start` with the run id.
+    A request cancelled from outside (the client of a stream went away) ends its trace with stop_reason cancelled.
+    trace, session, tools: given by answer() (which already logged the request); None = made here."""
+    if trace is None:
+        trace = Trace(rt.trace_dir)
+        trace.log("api", client_id=client_id, prompt_version=rt.prompt_version, stream=on_event is not None)
+    session = session or Session(run_id=trace.run_id, request=question)
+    tools = tools or rt.tools(session)
     if on_event is not None:
         await on_event("start", {"run_id": trace.run_id, "model": getattr(model, "name", "?"),
-                                 "prompt_version": rt.prompt_version})
+                                 "prompt_version": rt.prompt_version, "cached": False})
     try:
-        result = await arun_agent(question, model, rt.tools(session), rt.limits, rt.system_prompt, trace,
+        result = await arun_agent(question, model, tools, rt.limits, rt.system_prompt, trace,
                                   confirm=deny_all, on_event=on_event)
     except asyncio.CancelledError:
         trace.log("stop", stop_reason="cancelled", complete=False, answer=None)
