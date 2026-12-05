@@ -1,0 +1,5 @@
+# API of task 4 over the agent of task 3 (which imports the search of task 2):
+#   pip install -r requirements.txt -r ../task3-agent/requirements.txt -r ../task2-rag/requirements.txt
+fastapi==0.165.1
+uvicorn==0.54.0
+httpx==0.28.1            # also the test client of FastAPI

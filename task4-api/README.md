@@ -1,0 +1,68 @@
+# Task 4: the agent as a hardened API
+
+The agent of task 3 (`../task3-agent`, which searches the corpus of task 2) behind an HTTP API. Nothing is copied: the
+API imports the agent as it is and wraps it.
+
+```
+client -> POST /v1/ask (X-API-Key) -> agent of task 3 (async loop) -> JSON answer
+```
+
+Status: step 1.2 of the case (FastAPI endpoint, schemas, API keys). Streaming, cache, rate limit, background jobs and
+deployment come in the next sub-steps.
+
+## Run
+
+Set up task 3 first (its README: venv, index of task 2), then:
+
+```bash
+cd task4-api
+../task3-agent/.venv/bin/pip install -r requirements.txt
+# .env in the repository root: OPENROUTER_API_KEY=... and API_KEYS=client_id:key (see ../.env.example)
+../task3-agent/.venv/bin/uvicorn api.app:app --port 8040
+```
+
+```bash
+curl -s localhost:8040/health
+curl -s -X POST localhost:8040/v1/ask -H "X-API-Key: $KEY" -H 'Content-Type: application/json' \
+     -d '{"question": "How many days a week can employees work remotely?"}'
+```
+
+The OpenAPI schema is at `/docs` and `/openapi.json`.
+
+## Endpoints
+
+| method | path | what |
+|---|---|---|
+| GET | `/health` | the server is up: model, system prompt version, whether the TMS MCP server is connected (no key) |
+| POST | `/v1/ask` | `{"question": "..."}` -> `AskResponse`: answer, `complete`, `stop_reason`, usage (steps, tokens, cost), tool calls, `run_id` of the trace |
+
+Errors are JSON with `error` and `detail`:
+
+| status | when |
+|---|---|
+| 401 `unauthorized` | no `X-API-Key` or an unknown key |
+| 422 `validation_error` | the body does not match the schema: no/blank/too long (>2000) question, an unknown field, not JSON. Never 500 |
+| 500 `internal_error` | an unexpected error; the client gets no details, the server log has the traceback |
+
+A partial answer (a limit of task 3 or the model service down) is 200 with `complete: false` and the `stop_reason`.
+
+## How it works
+
+- **Async**: the agent loop of task 3 is a coroutine (`arun_agent`) on `AsyncOpenAI`; the tools (Chroma, SQLite, the
+  MCP client) run in worker threads, so one slow request does not hold the others (`tests/test_api.py`: two requests
+  of 0.5 s answer together in ~0.5 s).
+- **Made once, in the lifespan** (`api/runtime.py`): the `AsyncOpenAI` client, the corpus with its search models
+  (loaded before the first request), the connection to the TMS MCP server. **Per request**: the session (which passages
+  this request saw), the tools bound to it, the trace (`traces/<run_id>.jsonl`, with the `client_id` of the key).
+- **API keys**: `API_KEYS=client_id:key,...`; a key has at least 16 characters and is compared in constant time.
+  The placeholder of `.env.example` is refused, and the server does not start without keys.
+- **Changes are declined**: the API has no person to confirm a new test case yet, so `create_test_ticket` gets
+  `not_confirmed` and writes nothing (as task 3 without a terminal). Confirmation through the API is step 3.
+- The model is a FastAPI dependency (`get_model`): the tests replace it with `app.dependency_overrides`, so they never
+  call the network.
+
+## Tests (no network, no key)
+
+```bash
+../task3-agent/.venv/bin/python tests/test_api.py
+```

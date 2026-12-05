@@ -1,0 +1,3 @@
+# one trace per API request (may contain the questions of clients)
+/traces/
+/data/

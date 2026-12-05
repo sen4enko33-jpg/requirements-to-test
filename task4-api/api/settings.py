@@ -1,0 +1,65 @@
+"""Settings of the API server, from the environment (.env in the repository root or in task4-api/).
+
+  API_KEYS          comma-separated client_id:key pairs, e.g. "qa-team:3f9c...,ci:77ab...". The client_id names the client
+                    in the trace and (later) in the rate limit; the key is the secret it sends in X-API-Key.
+  OPENROUTER_API_KEY  the key of the model (as in task 3)
+  TASK3_AGENT_DIR   where the agent of task 3 is (default ../task3-agent)
+  API_TRACE_DIR     one JSONL trace per request (default task4-api/traces, not in git)
+"""
+from __future__ import annotations
+
+import os
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+ROOT = Path(__file__).resolve().parents[1]
+REPO = ROOT.parent
+
+
+def task3_dir() -> Path:
+    return Path(os.environ.get("TASK3_AGENT_DIR", REPO / "task3-agent")).resolve()
+
+
+def import_task3() -> Path:
+    """Put the agent of task 3 on sys.path (its packages agent/, tools/, mcp_server/ are imported as they are)."""
+    d = task3_dir()
+    if str(d) not in sys.path:
+        sys.path.insert(0, str(d))
+    return d
+
+
+def parse_api_keys(text: str | None) -> dict[str, str]:
+    """"id:key,id2:key2" -> {key: id}. A pair without an id, a short key or a repeated key is a configuration error."""
+    keys: dict[str, str] = {}
+    for pair in (text or "").split(","):
+        pair = pair.strip()
+        if not pair:
+            continue
+        client_id, sep, key = pair.partition(":")
+        client_id, key = client_id.strip(), key.strip()
+        if not sep or not client_id or len(key) < 16:
+            raise ValueError("API_KEYS: every entry is client_id:key with a key of at least 16 characters")
+        if key.startswith("change-me"):
+            raise ValueError(f"API_KEYS: the key of {client_id!r} is the placeholder of .env.example; make a real one")
+        if key in keys:
+            raise ValueError(f"API_KEYS: the key of {client_id!r} is used twice")
+        keys[key] = client_id
+    return keys
+
+
+@dataclass
+class Settings:
+    api_keys: dict[str, str] = field(default_factory=dict)      # key -> client_id
+    model_key: str = ""
+    trace_dir: Path = ROOT / "traces"
+
+    @classmethod
+    def from_env(cls) -> "Settings":
+        load_dotenv(ROOT / ".env")
+        load_dotenv(REPO / ".env")
+        return cls(api_keys=parse_api_keys(os.environ.get("API_KEYS")),
+                   model_key=(os.environ.get("OPENROUTER_API_KEY") or "").strip(),
+                   trace_dir=Path(os.environ.get("API_TRACE_DIR", ROOT / "traces")))
