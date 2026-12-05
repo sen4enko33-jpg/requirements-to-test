@@ -3,9 +3,16 @@ back to the model; repeat until the model answers or a limit stops it.
 
     question -> [model -> tool calls -> tool results]* -> answer (or a partial result when a limit is reached)
                                                        + a receipt of the changes that ran, written by the code
+
+The loop is a coroutine (arun_agent, task 4 step 1.1), so an API server runs many requests on one event loop: the model
+call is awaited, and the tools - synchronous code (Chroma, SQLite, the MCP client) - run in a worker thread
+(asyncio.to_thread), so a slow search does not block the other requests. run_agent is the same loop for synchronous
+callers (the CLI, the evaluations, the tests): asyncio.run(arun_agent(...)).
 """
 from __future__ import annotations
 
+import asyncio
+import inspect
 import json
 import re
 from dataclasses import dataclass, field
@@ -102,9 +109,46 @@ ALREADY_DECLINED = ("ERROR: not_confirmed: the user already declined a change in
                     "user was not asked again; nothing was changed. Tell the user that nothing was created.")
 
 
+async def _maybe_await(value):
+    return await value if inspect.isawaitable(value) else value
+
+
+async def _ask(confirm: Confirmer, tool: str, args: dict):
+    """A coroutine confirmer (an API that waits for the user) is awaited; a plain one (the terminal prompt of the CLI
+    blocks on input()) runs in a worker thread so that it does not stop the event loop."""
+    if inspect.iscoroutinefunction(confirm) or inspect.iscoroutinefunction(getattr(confirm, "__call__", None)):
+        return await confirm(tool, args)
+    return await _maybe_await(await asyncio.to_thread(confirm, tool, args))
+
+
 def run_agent(question: str, model: ChatModel, tools: ToolRegistry, limits: Limits, system_prompt: str,
               trace: Trace | None = None, history: list[dict] | None = None, clock=None,
               confirm: Confirmer | None = None, memory: list[str] | None = None, memory_block: str = "") -> AgentResult:
+    """The agent for synchronous code (CLI, evaluations, tests): runs arun_agent on a new event loop. Must not be called
+    from a running event loop (an API server awaits arun_agent instead)."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        pass                                  # no running loop: the normal case
+    else:
+        raise RuntimeError("run_agent was called inside a running event loop: await arun_agent instead")
+
+    async def once() -> AgentResult:
+        try:
+            return await arun_agent(question, model, tools, limits, system_prompt, trace, history, clock, confirm,
+                                    memory, memory_block)
+        finally:
+            close = getattr(model, "aclose_owned", None)     # the model's own HTTP client belongs to this loop
+            if close is not None:
+                await close()
+
+    return asyncio.run(once())
+
+
+async def arun_agent(question: str, model: ChatModel, tools: ToolRegistry, limits: Limits, system_prompt: str,
+                     trace: Trace | None = None, history: list[dict] | None = None, clock=None,
+                     confirm: Confirmer | None = None, memory: list[str] | None = None,
+                     memory_block: str = "") -> AgentResult:
     """history: earlier messages of the conversation; clock: replaces time.monotonic in tests;
     confirm: asked before every tool with side_effect=True runs (default: decline, see agent/confirm.py);
     memory, memory_block: the long-term facts of the user and their text for the system prompt (agent/memory.py),
@@ -141,7 +185,7 @@ def run_agent(question: str, model: ChatModel, tools: ToolRegistry, limits: Limi
         if reason:
             return finish(reason, _partial(reason, last_text, observations))
         step = budget.steps + 1
-        res = model.chat(messages, schemas, timeout_s=budget.remaining_s())
+        res = await _maybe_await(model.chat(messages, schemas, timeout_s=budget.remaining_s()))
         budget.add_step(res.tokens_in, res.tokens_out, res.cost_usd)
         trace.log("model", step=step, content=res.content,
                   tool_calls=[{"id": c.id, "name": c.name, "arguments": c.arguments} for c in res.tool_calls],
@@ -173,7 +217,7 @@ def run_agent(question: str, model: ChatModel, tools: ToolRegistry, limits: Limi
                     trace.log("confirm", step=step, call_id=call.id, name=call.name, args=args, approved=False,
                               by="rule", note="already declined in this request")
                 else:
-                    d = confirm(call.name, args)
+                    d = await _ask(confirm, call.name, args)
                     confirmed = d.approved
                     trace.log("confirm", step=step, call_id=call.id, name=call.name, args=args, approved=d.approved,
                               by=d.by, note=d.note)
@@ -183,7 +227,8 @@ def run_agent(question: str, model: ChatModel, tools: ToolRegistry, limits: Limi
             if out is None:
                 budget.tool_calls += 1
                 left = budget.remaining_s()
-                out = tools.execute(call.name, call.arguments, min(limits.tool_timeout_s, left), time_left_s=left)
+                out = await asyncio.to_thread(tools.execute, call.name, call.arguments, min(limits.tool_timeout_s, left),
+                                              time_left_s=left)
             calls.append({"step": step, "name": call.name, "args": out.args, "ok": out.ok, "error_kind": out.error_kind,
                           "attempts": out.attempts, "confirmed": confirmed})
             if tool is not None and tool.side_effect and out.attempts > 0:      # it ran: something may have changed
@@ -196,4 +241,4 @@ def run_agent(question: str, model: ChatModel, tools: ToolRegistry, limits: Limi
             messages.append({"role": "tool", "tool_call_id": call.id, "content": out.content})
 
 
-__all__ = ["AgentResult", "run_agent", "LIMIT_REASONS"]
+__all__ = ["AgentResult", "arun_agent", "run_agent", "LIMIT_REASONS"]
