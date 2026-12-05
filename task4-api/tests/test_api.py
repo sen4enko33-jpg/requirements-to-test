@@ -9,21 +9,19 @@ import tempfile
 import time
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import httpx
 from fastapi.testclient import TestClient
 
+from fakes import HEAD, KEY, KEY2, client_with, light_build
 from api import app as app_module
 from api.app import create_app, get_model, get_runtime
-from api.runtime import Runtime, build_runtime, load_config
+from api.runtime import build_runtime, load_config
 from api.settings import Settings, parse_api_keys
 
-from agent.limits import Limits
 from agent.llm import ChatResult, ToolCall
 from agent.trace import Trace
-from tools.corpus import Corpus
 
 FAILED = []
 
@@ -32,20 +30,6 @@ def check(name, cond):
     print(("ok   " if cond else "FAIL ") + name)
     if not cond:
         FAILED.append(name)
-
-
-KEY, KEY2 = "k" * 32, "z" * 32
-HEAD = {"X-API-Key": KEY}
-
-CHUNKS = [{"chunk_id": "remote_work_policy#0001", "doc_id": "remote_work_policy", "title": "Remote Work Policy",
-           "section": "Eligibility", "date": "2026-01-01", "year": 2026, "version": "2.0",
-           "text": "Employees may work remotely up to 3 days per week.", "prev_id": None, "next_id": None}]
-DOCS = [{"doc_id": "remote_work_policy", "title": "Remote Work Policy", "year": 2026, "date": "2026-01-01"}]
-
-
-class FakeRetriever:
-    def search(self, query, k, mode, filters):
-        return [{**CHUNKS[0], "score": 5.0}]
 
 
 class Scripted:
@@ -58,21 +42,6 @@ class Scripted:
     def chat(self, messages, tools, timeout_s=None):
         self.calls.append(messages)
         return self.results[min(len(self.calls) - 1, len(self.results) - 1)]
-
-
-def light_build(trace_dir):
-    async def build(settings: Settings) -> Runtime:
-        cfg = load_config()
-        corpus = Corpus(chunks=CHUNKS, documents=DOCS, retriever=FakeRetriever())
-        return Runtime(cfg, corpus, "system prompt", Limits(max_steps=5, request_timeout_s=30, tool_timeout_s=5),
-                       Path(trace_dir), model=None, tms=None, mcp=None)
-    return build
-
-
-def client_with(model, trace_dir, **kw):
-    app = create_app(Settings(api_keys={KEY: "qa-team", KEY2: "ci"}), build=light_build(trace_dir))
-    app.dependency_overrides[get_model] = lambda: model
-    return app, TestClient(app, **kw)
 
 
 tmp = tempfile.mkdtemp()

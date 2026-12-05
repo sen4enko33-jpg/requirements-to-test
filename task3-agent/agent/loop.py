@@ -16,6 +16,7 @@ import inspect
 import json
 import re
 from dataclasses import dataclass, field
+from typing import Awaitable, Callable
 
 from tools.registry import ToolOutcome, ToolRegistry
 
@@ -145,15 +146,44 @@ def run_agent(question: str, model: ChatModel, tools: ToolRegistry, limits: Limi
     return asyncio.run(once())
 
 
+OnEvent = Callable[[str, dict], Awaitable[None] | None]
+
+
+def _streams(model) -> bool:
+    """The model can pass its text piece by piece (OpenAIChat.chat has on_delta; the scripted models of the tests do not)."""
+    try:
+        return "on_delta" in inspect.signature(model.chat).parameters
+    except (TypeError, ValueError):
+        return False
+
+
 async def arun_agent(question: str, model: ChatModel, tools: ToolRegistry, limits: Limits, system_prompt: str,
                      trace: Trace | None = None, history: list[dict] | None = None, clock=None,
                      confirm: Confirmer | None = None, memory: list[str] | None = None,
-                     memory_block: str = "") -> AgentResult:
+                     memory_block: str = "", on_event: OnEvent | None = None) -> AgentResult:
     """history: earlier messages of the conversation; clock: replaces time.monotonic in tests;
     confirm: asked before every tool with side_effect=True runs (default: decline, see agent/confirm.py);
     memory, memory_block: the long-term facts of the user and their text for the system prompt (agent/memory.py),
-    added after the system prompt and written to the trace."""
+    added after the system prompt and written to the trace;
+    on_event: what the agent is doing while it works (the SSE stream of the API, task 4 step 1.3):
+      step        {step}                          a model call starts
+      token       {step, text}                    a piece of the model's text (only with a model that streams)
+      tool_start  {step, name}                    a tool is about to run (or to be refused)
+      tool        {step, name, ok, error_kind}    its result
+    The final answer is the AgentResult: the text the tokens made can still get a receipt or become a partial result."""
     trace = trace or Trace()
+
+    first_token = False
+
+    async def emit(kind: str, data: dict) -> None:
+        nonlocal first_token
+        if kind == "token" and not first_token:
+            first_token = True
+            trace.log("first_token", step=data["step"])      # its "t" is the time to the first token (TTFT, step 2)
+        if on_event is not None:
+            await _maybe_await(on_event(kind, data))
+
+    streams = on_event is not None and _streams(model)
     confirm = confirm or deny_all
     declined = False                        # after one "no" no further side effect runs in this request
     budget = Budget(limits, clock) if clock else Budget(limits)
@@ -185,7 +215,12 @@ async def arun_agent(question: str, model: ChatModel, tools: ToolRegistry, limit
         if reason:
             return finish(reason, _partial(reason, last_text, observations))
         step = budget.steps + 1
-        res = await _maybe_await(model.chat(messages, schemas, timeout_s=budget.remaining_s()))
+        await emit("step", {"step": step})
+        if streams:
+            res = await model.chat(messages, schemas, timeout_s=budget.remaining_s(),
+                                   on_delta=lambda text, s=step: emit("token", {"step": s, "text": text}))
+        else:
+            res = await _maybe_await(model.chat(messages, schemas, timeout_s=budget.remaining_s()))
         budget.add_step(res.tokens_in, res.tokens_out, res.cost_usd)
         trace.log("model", step=step, content=res.content,
                   tool_calls=[{"id": c.id, "name": c.name, "arguments": c.arguments} for c in res.tool_calls],
@@ -201,6 +236,7 @@ async def arun_agent(question: str, model: ChatModel, tools: ToolRegistry, limit
         # request runs out of time in the middle: the remaining calls then get a timeout error without running.
         for call in res.tool_calls:
             tool = tools.tools.get(call.name)
+            await emit("tool_start", {"step": step, "name": call.name})
             confirmed = None
             out = None
             if budget.tool_calls >= limits.max_tool_calls:
@@ -239,6 +275,7 @@ async def arun_agent(question: str, model: ChatModel, tools: ToolRegistry, limit
                       error_kind=out.error_kind, attempts=out.attempts, attempt_errors=out.errors, result=out.content,
                       latency_s=round(out.latency_s, 3))
             messages.append({"role": "tool", "tool_call_id": call.id, "content": out.content})
+            await emit("tool", {"step": step, "name": call.name, "ok": out.ok, "error_kind": out.error_kind})
 
 
 __all__ = ["AgentResult", "arun_agent", "run_agent", "LIMIT_REASONS"]

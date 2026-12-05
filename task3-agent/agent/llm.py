@@ -10,10 +10,11 @@ the evaluations run the same coroutine with asyncio.run (agent/loop.py: run_agen
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import time
 from dataclasses import dataclass, field
-from typing import Awaitable, Protocol
+from typing import Awaitable, Callable, Protocol
 
 import openai
 from openai import AsyncOpenAI
@@ -102,19 +103,36 @@ class OpenAIChat:
             return float(reported)
         return (tin * self.price.get("input", 0) + tout * self.price.get("output", 0)) / 1e6
 
-    async def chat(self, messages: list[dict], tools: list[dict], timeout_s: float | None = None) -> ChatResult:
+    def _request(self, messages: list[dict], tools: list[dict]) -> dict:
+        kw = dict(model=self.name, messages=messages, temperature=self.temperature, max_tokens=self.max_tokens,
+                  extra_body=self.extra_body)
+        if tools:
+            kw["tools"] = tools
+        return kw
+
+    @staticmethod
+    def _check(res: ChatResult) -> ChatResult:
+        """The answers that are failures although the API said 200."""
+        if res.finish_reason == "length" and not res.tool_calls:
+            res.error = "truncated: max_tokens reached"
+        elif not res.content and not res.tool_calls:
+            res.error = f"empty answer (finish_reason={res.finish_reason})"
+        return res
+
+    async def chat(self, messages: list[dict], tools: list[dict], timeout_s: float | None = None,
+                   on_delta: Callable[[str], Awaitable[None] | None] | None = None) -> ChatResult:
+        """on_delta: called with every piece of the text as the model writes it (task 4, step 1.3: the SSE stream of the
+        API); the call then streams. Without it the answer comes in one piece."""
         timeout = min(self.timeout_s, timeout_s) if timeout_s else self.timeout_s
+        if on_delta is not None:
+            return await self._chat_stream(messages, tools, timeout, on_delta)
         attempts = 0
         client = self.client()
 
         async def call():
             nonlocal attempts
             attempts += 1
-            kw = dict(model=self.name, messages=messages, temperature=self.temperature, max_tokens=self.max_tokens,
-                      extra_body=self.extra_body)
-            if tools:
-                kw["tools"] = tools
-            return await client.with_options(timeout=timeout).chat.completions.create(**kw)
+            return await client.with_options(timeout=timeout).chat.completions.create(**self._request(messages, tools))
 
         start = time.perf_counter()
         try:
@@ -139,11 +157,66 @@ class OpenAIChat:
         res.finish_reason = choice.finish_reason
         res.content = choice.message.content
         res.tool_calls = [ToolCall(c.id, c.function.name, c.function.arguments or "{}") for c in (choice.message.tool_calls or [])]
-        if choice.finish_reason == "length" and not res.tool_calls:
-            res.error = "truncated: max_tokens reached"
-        elif not res.content and not res.tool_calls:
-            res.error = f"empty answer (finish_reason={choice.finish_reason})"
-        return res
+        return self._check(res)
+
+    async def _chat_stream(self, messages: list[dict], tools: list[dict], timeout: float,
+                           on_delta: Callable[[str], Awaitable[None] | None]) -> ChatResult:
+        """The same call with stream=True: the text goes to on_delta piece by piece, the tool calls (their name and
+        arguments also come in pieces, by index) and the usage (the last chunk, include_usage) are put together here.
+
+        Retries: a connection error, 429 or 5xx is retried only while nothing was passed to on_delta. After the first
+        piece a retry would send the text again from its start, so the call ends with the error instead (model_error,
+        a partial result) - the client has seen half an answer, it must not see it twice."""
+        client = self.client()
+        start = time.perf_counter()
+        attempt = 0
+        while True:
+            attempt += 1
+            sent = False
+            content, calls, usage, finish, provider_error = [], {}, None, None, None
+            try:
+                async with asyncio.timeout(timeout):          # the whole stream, not one read
+                    stream = await client.with_options(timeout=timeout).chat.completions.create(
+                        **self._request(messages, tools), stream=True, stream_options={"include_usage": True})
+                    async for chunk in stream:
+                        provider_error = provider_error or (chunk.model_extra or {}).get("error")
+                        if chunk.usage is not None:
+                            usage = chunk.usage
+                        for choice in chunk.choices:
+                            finish = choice.finish_reason or finish
+                            d = choice.delta
+                            if d.content:
+                                content.append(d.content)
+                                sent = True
+                                r = on_delta(d.content)
+                                if inspect.isawaitable(r):
+                                    await r
+                            for tc in d.tool_calls or []:
+                                c = calls.setdefault(tc.index, {"id": None, "name": "", "arguments": ""})
+                                c["id"] = tc.id or c["id"]
+                                if tc.function is not None:
+                                    c["name"] += tc.function.name or ""
+                                    c["arguments"] += tc.function.arguments or ""
+                break
+            except (*RETRYABLE, TimeoutError) as e:
+                if not sent and attempt < self.max_retries and not isinstance(e, TimeoutError):
+                    await asyncio.sleep(min(20, 2 ** (attempt - 1)))
+                    continue
+                why = " after a part of the answer was sent" if sent else ""
+                return ChatResult("".join(content) or None, latency_s=time.perf_counter() - start, attempts=attempt,
+                                  error=f"{type(e).__name__}{why}: {e}")
+            except Exception as e:
+                return ChatResult("".join(content) or None, latency_s=time.perf_counter() - start, attempts=attempt,
+                                  error=f"{type(e).__name__}: {e}")
+        tin = usage.prompt_tokens if usage else 0
+        tout = usage.completion_tokens if usage else 0
+        res = ChatResult("".join(content) or None, tokens_in=tin, tokens_out=tout, cost_usd=self._cost(usage, tin, tout),
+                         latency_s=time.perf_counter() - start, attempts=attempt, finish_reason=finish)
+        if provider_error:
+            res.error = f"provider error: {json.dumps(provider_error, ensure_ascii=False)}"
+            return res
+        res.tool_calls = [ToolCall(c["id"] or f"call_{i}", c["name"], c["arguments"] or "{}") for i, c in sorted(calls.items())]
+        return self._check(res)
 
 
 def make_model(cfg: dict, api_key: str, client: AsyncOpenAI | None = None) -> OpenAIChat:

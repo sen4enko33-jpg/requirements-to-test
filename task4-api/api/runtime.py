@@ -92,10 +92,20 @@ async def build_runtime(settings: Settings) -> Runtime:
     return rt
 
 
-async def run_question(rt: Runtime, model, question: str, client_id: str) -> tuple[AgentResult, Trace]:
-    """One question of one client. Changes are declined (deny_all): a person confirming them through the API is step 3."""
+async def run_question(rt: Runtime, model, question: str, client_id: str, on_event=None) -> tuple[AgentResult, Trace]:
+    """One question of one client. Changes are declined (deny_all): a person confirming them through the API is step 3.
+    on_event: the events of the agent (agent/loop.py) for the SSE stream; the first one is `start` with the run id.
+    A request cancelled from outside (the client of a stream went away) ends its trace with stop_reason cancelled."""
     trace = Trace(rt.trace_dir)
     session = Session(run_id=trace.run_id, request=question)
-    trace.log("api", client_id=client_id, prompt_version=rt.prompt_version)
-    result = await arun_agent(question, model, rt.tools(session), rt.limits, rt.system_prompt, trace, confirm=deny_all)
+    trace.log("api", client_id=client_id, prompt_version=rt.prompt_version, stream=on_event is not None)
+    if on_event is not None:
+        await on_event("start", {"run_id": trace.run_id, "model": getattr(model, "name", "?"),
+                                 "prompt_version": rt.prompt_version})
+    try:
+        result = await arun_agent(question, model, rt.tools(session), rt.limits, rt.system_prompt, trace,
+                                  confirm=deny_all, on_event=on_event)
+    except asyncio.CancelledError:
+        trace.log("stop", stop_reason="cancelled", complete=False, answer=None)
+        raise
     return result, trace

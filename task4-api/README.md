@@ -7,7 +7,7 @@ API imports the agent as it is and wraps it.
 client -> POST /v1/ask (X-API-Key) -> agent of task 3 (async loop) -> JSON answer
 ```
 
-Status: step 1.2 of the case (FastAPI endpoint, schemas, API keys). Streaming, cache, rate limit, background jobs and
+Status: step 1.3 of the case (FastAPI endpoints, schemas, API keys, SSE stream). Cache, rate limit, background jobs and
 deployment come in the next sub-steps.
 
 ## Run
@@ -35,6 +35,33 @@ The OpenAPI schema is at `/docs` and `/openapi.json`.
 |---|---|---|
 | GET | `/health` | the server is up: model, system prompt version, whether the TMS MCP server is connected (no key) |
 | POST | `/v1/ask` | `{"question": "..."}` -> `AskResponse`: answer, `complete`, `stop_reason`, usage (steps, tokens, cost), tool calls, `run_id` of the trace |
+| POST | `/v1/ask/stream` | the same question -> Server-Sent Events while the agent works (below) |
+
+### The stream (`/v1/ask/stream`)
+
+```bash
+curl -N -X POST localhost:8040/v1/ask/stream -H "X-API-Key: $KEY" -H 'Content-Type: application/json' \
+     -d '{"question": "How many days a week can employees work remotely?"}'
+```
+
+| event | data | when |
+|---|---|---|
+| `start` | `run_id`, `model`, `prompt_version` | first |
+| `step` | `step` | a model call starts |
+| `token` | `step`, `text` | a piece of the model's text, as the model writes it |
+| `tool_start` / `tool` | `step`, `name` (+ `ok`, `error_kind`) | a tool runs / its result |
+| `done` | the `AskResponse` | last: the final answer |
+| `error` | `error: internal_error` | last, instead of `done`, when the agent crashed |
+
+- Every stream ends with exactly one `done` or `error`. The `done` answer is the one to keep: it can differ from the
+  tokens (a receipt of changes is added; a limit turns it into a partial result).
+- 401 and 422 are checked before the stream starts and come as ordinary JSON.
+- `: ping` comments every 15 s of silence keep proxies from closing the connection.
+- If the client disconnects, the agent is cancelled: no more model calls are paid for, the trace ends with
+  `stop_reason: cancelled`.
+- The model call streams (`stream=True` with the usage in the last chunk). A failed call is retried only before the first
+  token: after it a retry would send the text twice, so the request ends as a partial result (`model_error`).
+- The trace records `first_token` (its `t` is the time to the first token, used by the benchmark of step 2).
 
 Errors are JSON with `error` and `detail`:
 
@@ -64,5 +91,5 @@ A partial answer (a limit of task 3 or the model service down) is 200 with `comp
 ## Tests (no network, no key)
 
 ```bash
-../task3-agent/.venv/bin/python tests/test_api.py
+for t in tests/test_*.py; do ../task3-agent/.venv/bin/python $t | tail -1; done
 ```

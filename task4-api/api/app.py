@@ -1,7 +1,8 @@
 """The HTTP API over the agent of task 3:  uvicorn api.app:app  (from task4-api/)
 
-  POST /v1/ask      {"question": "..."} -> the answer as JSON (AskResponse)
-  GET  /health      is the server ready (no key needed)
+  POST /v1/ask         {"question": "..."} -> the answer as JSON (AskResponse)
+  POST /v1/ask/stream  the same question -> Server-Sent Events while the agent works, `done` = AskResponse (api/sse.py)
+  GET  /health         is the server ready (no key needed)
 
 Every /v1 request needs the header X-API-Key (settings: API_KEYS). A request that does not match the schema gets 422,
 never 500; an unexpected error gets 500 with the run id only (the details go to the server log, not to the client).
@@ -17,11 +18,12 @@ from typing import Awaitable, Callable
 
 from fastapi import Depends, FastAPI, Header, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from .runtime import Runtime, build_runtime, run_question
 from .schemas import AskRequest, AskResponse, ErrorResponse, ToolCallInfo, Usage
 from .settings import Settings
+from .sse import event_stream
 
 log = logging.getLogger("api")
 
@@ -74,15 +76,33 @@ def create_app(settings: Settings | None = None,
     async def ask(body: AskRequest, client_id: str = Depends(require_client), rt: Runtime = Depends(get_runtime),
                   model=Depends(get_model)) -> AskResponse:
         result, _ = await run_question(rt, model, body.question, client_id)
-        u = result.usage
-        return AskResponse(
-            answer=result.answer, complete=result.complete, stop_reason=result.stop_reason,
-            usage=Usage(steps=u["steps"], tool_calls=u["tool_calls"], tokens_in=u["tokens_in"], tokens_out=u["tokens_out"],
-                        cost_usd=u["cost_usd"], elapsed_s=u["elapsed_s"]),
-            tool_calls=[ToolCallInfo(name=c["name"], ok=c["ok"], error_kind=c["error_kind"]) for c in result.tool_calls],
-            run_id=result.run_id, prompt_version=rt.prompt_version, model=getattr(model, "name", "?"))
+        return to_response(result, rt, model)
+
+    @app.post("/v1/ask/stream", response_class=StreamingResponse,
+              responses={200: {"content": {"text/event-stream": {}},
+                               "description": "SSE: start, step, token, tool_start, tool, then done (or error)"}})
+    async def ask_stream(body: AskRequest, client_id: str = Depends(require_client), rt: Runtime = Depends(get_runtime),
+                         model=Depends(get_model)) -> StreamingResponse:
+        """The same question as /v1/ask, answered as Server-Sent Events while the agent works. The key and the body are
+        checked before the stream starts: 401 and 422 are ordinary JSON responses."""
+        async def run(on_event) -> dict:
+            result, _ = await run_question(rt, model, body.question, client_id, on_event=on_event)
+            return to_response(result, rt, model).model_dump()
+
+        return StreamingResponse(event_stream(run), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
     return app
+
+
+def to_response(result, rt: Runtime, model) -> AskResponse:
+    u = result.usage
+    return AskResponse(
+        answer=result.answer, complete=result.complete, stop_reason=result.stop_reason,
+        usage=Usage(steps=u["steps"], tool_calls=u["tool_calls"], tokens_in=u["tokens_in"], tokens_out=u["tokens_out"],
+                    cost_usd=u["cost_usd"], elapsed_s=u["elapsed_s"]),
+        tool_calls=[ToolCallInfo(name=c["name"], ok=c["ok"], error_kind=c["error_kind"]) for c in result.tool_calls],
+        run_id=result.run_id, prompt_version=rt.prompt_version, model=getattr(model, "name", "?"))
 
 
 # --- dependencies (module level, so the tests can override them by identity)
