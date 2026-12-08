@@ -96,6 +96,9 @@ check("stream: the pieces of the text, in order", pieces == ["Up to ", "3 days",
 check("stream: the result is the whole text", res.content == "Up to 3 days per week." and res.error is None)
 check("stream: usage and the reported cost from the last chunk", res.tokens_in == 300 and res.tokens_out == 12
       and res.cost_usd == 0.0002 and res.finish_reason == "stop")
+check("stream: no cache reported -> tokens_cached 0", res.tokens_cached == 0)
+res, _ = stream(model(Api(sse(*TEXT[:-1], chunk(usage={**USAGE, "prompt_tokens_details": {"cached_tokens": 256}})))))
+check("stream: the cached input tokens come from the usage chunk", res.tokens_cached == 256 and res.tokens_in == 300)
 check("stream: the request asks for a stream with the usage", api.requests[0]["stream"] is True
       and api.requests[0]["stream_options"] == {"include_usage": True})
 

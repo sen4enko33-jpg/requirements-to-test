@@ -41,6 +41,7 @@ class ChatResult:
     attempts: int = 1
     finish_reason: str | None = None
     error: str | None = None                               # set when the call failed after all retries
+    tokens_cached: int = 0                                 # input tokens the provider read from its prompt cache
 
     def assistant_message(self) -> dict:
         """The message to append to the conversation (the API needs the tool calls repeated back)."""
@@ -97,6 +98,12 @@ class OpenAIChat:
             client, self._client, self._loop = self._client, None, None
             await client.close()
 
+    @staticmethod
+    def _cached(usage) -> int:
+        """usage.prompt_tokens_details.cached_tokens: the input tokens billed at the cache price (0 when not reported)."""
+        details = getattr(usage, "prompt_tokens_details", None) if usage is not None else None
+        return int(getattr(details, "cached_tokens", 0) or 0)
+
     def _cost(self, usage, tin: int, tout: int) -> float:
         reported = (usage.model_extra or {}).get("cost") if usage is not None else None
         if reported is not None:
@@ -145,7 +152,7 @@ class OpenAIChat:
         tin = usage.prompt_tokens if usage else 0
         tout = usage.completion_tokens if usage else 0
         res = ChatResult(None, tokens_in=tin, tokens_out=tout, cost_usd=self._cost(usage, tin, tout), latency_s=latency,
-                         attempts=attempts)
+                         attempts=attempts, tokens_cached=self._cached(usage))
         provider_error = (resp.model_extra or {}).get("error")
         if provider_error:
             res.error = f"provider error: {json.dumps(provider_error, ensure_ascii=False)}"
@@ -211,7 +218,8 @@ class OpenAIChat:
         tin = usage.prompt_tokens if usage else 0
         tout = usage.completion_tokens if usage else 0
         res = ChatResult("".join(content) or None, tokens_in=tin, tokens_out=tout, cost_usd=self._cost(usage, tin, tout),
-                         latency_s=time.perf_counter() - start, attempts=attempt, finish_reason=finish)
+                         latency_s=time.perf_counter() - start, attempts=attempt, finish_reason=finish,
+                         tokens_cached=self._cached(usage))
         if provider_error:
             res.error = f"provider error: {json.dumps(provider_error, ensure_ascii=False)}"
             return res

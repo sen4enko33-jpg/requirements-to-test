@@ -45,14 +45,15 @@ check("percentile of nothing = None; Nones are skipped", percentile([], 50) is N
 
 # --- the split by stage from a trace
 events = [{"t": 0.0, "event": "api"}, {"t": 0.01, "event": "start"},
-          {"t": 1.0, "event": "model", "latency_s": 0.99},
+          {"t": 1.0, "event": "model", "latency_s": 0.99, "tokens_cached": 1024},
           {"t": 1.7, "event": "tool", "name": "search_corpus", "latency_s": 0.7,
            "stages": {"embed_query_s": 0.01, "vector_s": 0.005, "bm25_s": 0.005, "rerank_s": 0.6}},
           {"t": 1.8, "event": "tool", "name": "get_passage", "latency_s": 0.05},
           {"t": 2.3, "event": "first_token", "step": 2},
           {"t": 3.0, "event": "model", "latency_s": 1.2}, {"t": 3.01, "event": "stop"}]
 b = breakdown(events)
-check("breakdown: model calls summed", b["model_s"] == 2.19 and b["model_calls"] == 2)
+check("breakdown: model calls summed, cached input tokens too", b["model_s"] == 2.19 and b["model_calls"] == 2
+      and b["tokens_cached"] == 1024)
 check("breakdown: search and its stages", b["search_s"] == 0.7 and b["rerank_s"] == 0.6 and b["searches"] == 1
       and abs(b["search_other_s"] - 0.08) < 1e-9)
 check("breakdown: other tools apart", b["tools_other_s"] == 0.05 and b["tools_other"] == ["get_passage"])

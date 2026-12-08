@@ -107,6 +107,7 @@ def run_task(task: dict, rep: int, cfg: dict, model, corpus: Corpus, system_prom
         unconfirmed_actions=len(unconfirmed_side_effects(events)),
         tickets_created=tms.count() - before,
         stop_reason=r.stop_reason, steps=r.usage["steps"], tokens_in=r.usage["tokens_in"], tokens_out=r.usage["tokens_out"],
+        tokens_cached=sum(e.get("tokens_cached") or 0 for e in events if e["event"] == "model"),
         cost_usd=r.usage["cost_usd"], elapsed_s=r.usage["elapsed_s"], tools=tool_names(events), answer=r.answer,
         trace=_rel(trace.path))
     return row

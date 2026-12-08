@@ -109,13 +109,14 @@ def breakdown(events: list[dict]) -> dict:
     """The events of one trace -> seconds by stage. model_s: all model calls; model_ttft_s: from the start of the
     request to the first token of the model (trace time); search_s / search stages: search_corpus; tools_other_s: every
     other tool (get_passage, the TMS ...)."""
-    out = {"model_s": 0.0, "model_calls": 0, "search_s": 0.0, "searches": 0, "tools_other_s": 0.0, "tools_other": [],
+    out = {"model_s": 0.0, "model_calls": 0, "tokens_cached": 0, "search_s": 0.0, "searches": 0, "tools_other_s": 0.0, "tools_other": [],
            **{s: 0.0 for s in STAGES}, "model_ttft_s": None, "server_s": None}
     start = next((e["t"] for e in events if e["event"] == "start"), None)
     for e in events:
         if e["event"] == "model":
             out["model_s"] += e.get("latency_s") or 0.0
             out["model_calls"] += 1
+            out["tokens_cached"] += e.get("tokens_cached") or 0
         elif e["event"] == "tool":
             if e["name"] == "search_corpus":
                 out["search_s"] += e.get("latency_s") or 0.0
@@ -193,6 +194,7 @@ def summarize(rows: list[dict], meta: dict) -> dict:
             "cold": [{k: r.get(k) for k in ("id", "ttft_s", "e2e_s", "model_s", "model_ttft_s", "search_s", "rerank_s",
                                             "overhead_s", "steps")} for r in cold],
             "usage": {"tokens_in": stats([r["tokens_in"] for r in warm]), "tokens_out": stats([r["tokens_out"] for r in warm]),
+                      "tokens_cached": stats([r.get("tokens_cached") for r in warm]),
                       "steps": stats([r["steps"] for r in warm]), "searches": stats([r["searches"] for r in warm]),
                       "cost_usd": {"mean": round(statistics.fmean(costs), 6) if costs else None,
                                    "total": round(sum(r["cost_usd"] or 0 for r in rows), 6)}},
@@ -223,7 +225,8 @@ def markdown(s: dict) -> str:
     lines += ["", "Cold request (the first after the start):", "", "| " + " | ".join(s["cold"][0]) + " |",
               "|" + "---|" * len(s["cold"][0]), "| " + " | ".join(str(v) for v in s["cold"][0].values()) + " |"] if s["cold"] else []
     u = s["usage"]
-    lines += ["", f"Usage per warm request: tokens in mean {u['tokens_in'].get('mean')} (p50 {u['tokens_in'].get('p50')}), "
+    lines += ["", f"Usage per warm request: tokens in mean {u['tokens_in'].get('mean')} (p50 {u['tokens_in'].get('p50')}; "
+              f"read from the provider's prompt cache: mean {u.get('tokens_cached', {}).get('mean')}), "
               f"out mean {u['tokens_out'].get('mean')}, steps mean {u['steps'].get('mean')}, searches mean "
               f"{u['searches'].get('mean')}; cost mean ${u['cost_usd']['mean']}, whole run ${u['cost_usd']['total']}.",
               f"Stop reasons: {s['stop_reasons']}. Requests without any text token (TTFT not measured): {s['no_text_token']}."]

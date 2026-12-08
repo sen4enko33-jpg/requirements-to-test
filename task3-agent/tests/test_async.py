@@ -80,6 +80,11 @@ m = model_with(api)
 res = asyncio.run(m.chat([{"role": "user", "content": "q"}], [ECHO.schema()], timeout_s=10))
 check("chat: the tool calls are parsed", [(c.name, c.arguments) for c in res.tool_calls] == [("echo", '{"text": "ping"}')])
 check("chat: usage and the reported cost", res.tokens_in == 120 and res.tokens_out == 8 and res.cost_usd == 0.0004)
+check("chat: no prompt cache reported -> tokens_cached 0", res.tokens_cached == 0)
+cached = completion("fine")
+cached["usage"]["prompt_tokens_details"] = {"cached_tokens": 96}
+res = asyncio.run(model_with(FakeApi(cached)).chat([{"role": "user", "content": "q"}], [], timeout_s=10))
+check("chat: the cached input tokens of the provider are read (prompt_tokens_details)", res.tokens_cached == 96)
 check("chat: the request has the model, the messages and the tools",
       api.requests[0]["model"] == "test/model" and api.requests[0]["tools"][0]["function"]["name"] == "echo")
 

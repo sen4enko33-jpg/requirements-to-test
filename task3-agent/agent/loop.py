@@ -224,7 +224,8 @@ async def arun_agent(question: str, model: ChatModel, tools: ToolRegistry, limit
         budget.add_step(res.tokens_in, res.tokens_out, res.cost_usd)
         trace.log("model", step=step, content=res.content,
                   tool_calls=[{"id": c.id, "name": c.name, "arguments": c.arguments} for c in res.tool_calls],
-                  tokens_in=res.tokens_in, tokens_out=res.tokens_out, cost_usd=res.cost_usd, latency_s=round(res.latency_s, 3),
+                  tokens_in=res.tokens_in, tokens_cached=res.tokens_cached, tokens_out=res.tokens_out, cost_usd=res.cost_usd,
+                  latency_s=round(res.latency_s, 3),
                   attempts=res.attempts, finish_reason=res.finish_reason, error=res.error)
         if res.error:
             return finish(MODEL_ERROR, _partial(MODEL_ERROR, last_text, observations))
