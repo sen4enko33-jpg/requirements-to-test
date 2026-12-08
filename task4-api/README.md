@@ -4,11 +4,12 @@ The agent of task 3 (`../task3-agent`, which searches the corpus of task 2) behi
 API imports the agent as it is and wraps it.
 
 ```
-client -> POST /v1/ask (X-API-Key) -> cache (Redis) -> agent of task 3 (async loop) -> JSON answer / SSE stream
+client -> POST /v1/ask (X-API-Key) -> rate limit + daily budget (Redis) -> cache (Redis) -> agent of task 3 -> JSON / SSE
 ```
 
-Status: step 1.4 of the case (FastAPI endpoints, schemas, API keys, SSE stream, cache in Redis). Rate limit, background
-jobs and deployment come in the next sub-steps.
+Status: step 1.5 of the case (FastAPI endpoints, schemas, API keys, SSE stream, cache, rate limit and daily budget in
+Redis). Background jobs and deployment come in the next sub-steps. **Redis is required**: without it every `/v1`
+request gets 503 (the limits cannot be checked).
 
 ## Run
 
@@ -107,6 +108,29 @@ a read or write error during a request is logged and skipped, never a 500.
 
 **Known limit**: two identical questions at the same moment both miss and both run the agent (no lock). The cost is one
 extra answer; a lock would make the second request wait for the first.
+
+## Limits of an API key (Redis)
+
+| limit | how | over it |
+|---|---|---|
+| requests per minute (`RATE_LIMIT_PER_MINUTE`, default 20) | a fixed one-minute window per key: `INCR` and `EXPIRE` of `rl:<client>:<minute>` in **one** `MULTI/EXEC` transaction, so a counter always gets its expiry | 429 `rate_limited`, `Retry-After` = seconds to the next minute |
+| USD per UTC day (`DAILY_BUDGET_USD`, default 1.0) | before the agent runs, the most one request may cost (`limits.max_cost_usd` of task 3, $0.02) is reserved with one `INCRBYFLOAT` of `budget:<client>:<date>`; after it the reservation is replaced by the real cost | 429 `budget_exceeded`, `Retry-After` = seconds to midnight UTC |
+
+Every answer carries `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset` and `X-Budget-Remaining-USD`.
+
+- **Why reserve first**: twenty requests that arrive together would all see the same remaining money if each only
+  checked and paid at the end. The reservation and the check are one atomic `INCRBYFLOAT`, so with money for two
+  requests exactly two run (`tests/test_limits.py`: 20 at once -> 2 run, 18 get 429).
+- **What counts**: every request with a valid key counts against the rate, a cache hit and a 422 too (a client looping on
+  a broken request is stopped as well). The budget is reserved only after the body is valid, so a 422 holds no money; a
+  cache hit costs 0. An unknown key (401) is not counted.
+- **Crash or cancel**: a request that crashed (500) or whose stream client went away keeps its full reservation, because
+  its real cost is not known; counting too much is the safe error.
+- **Redis down -> 503 `limits_unavailable`** (`Retry-After: 30`), unlike the cache: without the counters the server cannot
+  tell whether a key is over its budget, and answering anyway could spend money without a limit. `/health` shows
+  `"limits": false`.
+- The limits are per key and the same for all keys (one setting each); the per-request limits of task 3 (steps, tokens,
+  $0.02, 120 s) still stop a single request.
 
 ## How it works
 

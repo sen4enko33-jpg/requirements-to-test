@@ -4,8 +4,9 @@
   POST /v1/ask/stream  the same question -> Server-Sent Events while the agent works, `done` = AskResponse (api/sse.py)
   GET  /health         is the server ready (no key needed)
 
-Every /v1 request needs the header X-API-Key (settings: API_KEYS). A request that does not match the schema gets 422,
-never 500; an unexpected error gets 500 with the run id only (the details go to the server log, not to the client).
+Every /v1 request needs the header X-API-Key (settings: API_KEYS) and is counted against the limits of its key
+(api/limits.py: requests per minute, USD per day -> 429 with Retry-After; Redis down -> 503). A request that does not
+match the schema gets 422, never 500; an unexpected error gets 500 without details (they go to the server log).
 
 The model is a dependency (get_model): the tests replace it with a scripted one through app.dependency_overrides, so
 they never call the network."""
@@ -16,10 +17,11 @@ import logging
 from contextlib import asynccontextmanager
 from typing import Awaitable, Callable
 
-from fastapi import Depends, FastAPI, Header, Request
+from fastapi import Depends, FastAPI, Header, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from .limits import LimitExceeded, LimitsUnavailable
 from .runtime import Runtime, answer, build_runtime
 from .schemas import AskRequest, AskResponse, ErrorResponse
 from .settings import Settings
@@ -61,6 +63,18 @@ def create_app(settings: Settings | None = None,
         return JSONResponse(status_code=401, content={"error": "unauthorized", "detail": str(exc)},
                             headers={"WWW-Authenticate": "ApiKey"})
 
+    @app.exception_handler(LimitExceeded)
+    async def _limited(request: Request, exc: LimitExceeded):
+        return JSONResponse(status_code=429, content={"error": exc.kind, "detail": exc.detail,
+                                                      "retry_after_s": exc.retry_after_s},
+                            headers={"Retry-After": str(exc.retry_after_s), **_rate_headers(request)})
+
+    @app.exception_handler(LimitsUnavailable)
+    async def _no_limits(request: Request, exc: LimitsUnavailable):
+        return JSONResponse(status_code=503, content={"error": "limits_unavailable",
+                                                      "detail": "the limits of API keys cannot be checked now; try later"},
+                            headers={"Retry-After": "30"})
+
     @app.exception_handler(Exception)
     async def _crash(request: Request, exc: Exception):
         log.exception("unhandled error on %s", request.url.path)
@@ -70,25 +84,38 @@ def create_app(settings: Settings | None = None,
     @app.get("/health")
     async def health(rt: Runtime = Depends(get_runtime)) -> dict:
         return {"status": "ok", "model": getattr(rt.model, "name", None), "prompt_version": rt.prompt_version,
-                "tms_mcp": rt.mcp is not None, "cache": rt.cache.redis is not None}
+                "tms_mcp": rt.mcp is not None, "cache": rt.cache.redis is not None,
+                "limits": rt.limiter.redis is not None}
 
-    @app.post("/v1/ask", response_model=AskResponse)
-    async def ask(body: AskRequest, client_id: str = Depends(require_client), rt: Runtime = Depends(get_runtime),
-                  model=Depends(get_model)) -> AskResponse:
-        return await answer(rt, model, body.question, client_id)
+    @app.post("/v1/ask", response_model=AskResponse,
+              responses={429: {"model": ErrorResponse}, 503: {"model": ErrorResponse}})
+    async def ask(body: AskRequest, request: Request, response: Response, client_id: str = Depends(rate_limited),
+                  rt: Runtime = Depends(get_runtime), model=Depends(get_model)) -> AskResponse:
+        # the budget is reserved only now, after the body was validated: a 422 never holds money
+        reservation = await rt.limiter.reserve(client_id)
+        result = await answer(rt, model, body.question, client_id)     # a crash keeps the reservation (safe side)
+        await rt.limiter.settle(reservation, result.usage.cost_usd)
+        response.headers.update(_rate_headers(request, reservation, result.usage.cost_usd))
+        return result
 
     @app.post("/v1/ask/stream", response_class=StreamingResponse,
               responses={200: {"content": {"text/event-stream": {}},
-                               "description": "SSE: start, step, token, tool_start, tool, then done (or error)"}})
-    async def ask_stream(body: AskRequest, client_id: str = Depends(require_client), rt: Runtime = Depends(get_runtime),
-                         model=Depends(get_model)) -> StreamingResponse:
-        """The same question as /v1/ask, answered as Server-Sent Events while the agent works. The key and the body are
-        checked before the stream starts: 401 and 422 are ordinary JSON responses."""
+                               "description": "SSE: start, step, token, tool_start, tool, then done (or error)"},
+                         429: {"model": ErrorResponse}, 503: {"model": ErrorResponse}})
+    async def ask_stream(body: AskRequest, request: Request, client_id: str = Depends(rate_limited),
+                         rt: Runtime = Depends(get_runtime), model=Depends(get_model)) -> StreamingResponse:
+        """The same question as /v1/ask, answered as Server-Sent Events while the agent works. The key, the body, the
+        rate and the budget are checked before the stream starts: 401, 422, 429 and 503 are ordinary JSON responses."""
+        reservation = await rt.limiter.reserve(client_id)
+
         async def run(on_event) -> dict:
-            return (await answer(rt, model, body.question, client_id, on_event=on_event)).model_dump()
+            result = await answer(rt, model, body.question, client_id, on_event=on_event)
+            await rt.limiter.settle(reservation, result.usage.cost_usd)  # cancelled or crashed: the reservation stays
+            return result.model_dump()
 
         return StreamingResponse(event_stream(run), media_type="text/event-stream",
-                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no",
+                                          **_rate_headers(request, reservation)})
 
     return app
 
@@ -113,6 +140,27 @@ def require_client(request: Request, x_api_key: str | None = Header(default=None
     if found is None:
         raise Unauthorized("unknown API key")
     return found
+
+
+async def rate_limited(request: Request, client_id: str = Depends(require_client),
+                       rt: Runtime = Depends(get_runtime)) -> str:
+    """Counts the request against the per-minute limit of its key (api/limits.py) -> the client_id, or 429 / 503."""
+    request.state.rate = await rt.limiter.hit(client_id)
+    return client_id
+
+
+def _rate_headers(request: Request, reservation=None, cost_usd: float | None = None) -> dict:
+    """X-RateLimit-* of this minute and, once the budget was touched, what is left of today's budget."""
+    h = {}
+    rate = getattr(request.state, "rate", None)
+    if rate is not None:
+        h.update({"X-RateLimit-Limit": str(rate.limit), "X-RateLimit-Remaining": str(rate.remaining),
+                  "X-RateLimit-Reset": str(rate.reset_s)})
+    if reservation is not None:
+        rt = request.app.state.runtime
+        spent = reservation.spent_after - reservation.amount + (cost_usd if cost_usd is not None else reservation.amount)
+        h["X-Budget-Remaining-USD"] = f"{max(0.0, rt.limiter.daily_usd - spent):.4f}"
+    return h
 
 
 # The app for uvicorn (api.app:app). Nothing is read here: the settings and the runtime are made in the lifespan, so

@@ -53,5 +53,7 @@ class AskResponse(BaseModel):
 
 
 class ErrorResponse(BaseModel):
-    error: Literal["unauthorized", "validation_error", "internal_error"]
+    error: Literal["unauthorized", "validation_error", "rate_limited", "budget_exceeded", "limits_unavailable",
+                   "internal_error"]
     detail: str | list
+    retry_after_s: int | None = None

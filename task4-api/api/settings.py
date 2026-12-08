@@ -1,12 +1,14 @@
 """Settings of the API server, from the environment (.env in the repository root or in task4-api/).
 
   API_KEYS          comma-separated client_id:key pairs, e.g. "qa-team:3f9c...,ci:77ab...". The client_id names the client
-                    in the trace and (later) in the rate limit; the key is the secret it sends in X-API-Key.
+                    in the trace and in the limits; the key is the secret it sends in X-API-Key.
   OPENROUTER_API_KEY  the key of the model (as in task 3)
   TASK3_AGENT_DIR   where the agent of task 3 is (default ../task3-agent)
   API_TRACE_DIR     one JSONL trace per request (default task4-api/traces, not in git)
-  REDIS_URL         the cache (later also the rate limit and the jobs); default redis://localhost:6379/0
+  REDIS_URL         the cache and the limits (later also the jobs); default redis://localhost:6379/0
   CACHE_TTL_S       how long a cached answer lives (default 86400 = 24 h)
+  RATE_LIMIT_PER_MINUTE  requests per minute per API key (default 20)
+  DAILY_BUDGET_USD  money per API key per UTC day (default 1.0)
 """
 from __future__ import annotations
 
@@ -59,6 +61,8 @@ class Settings:
     trace_dir: Path = ROOT / "traces"
     redis_url: str = "redis://localhost:6379/0"
     cache_ttl_s: int = 86400
+    rate_per_minute: int = 20
+    daily_budget_usd: float = 1.0
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -68,4 +72,6 @@ class Settings:
                    model_key=(os.environ.get("OPENROUTER_API_KEY") or "").strip(),
                    trace_dir=Path(os.environ.get("API_TRACE_DIR", ROOT / "traces")),
                    redis_url=os.environ.get("REDIS_URL", "redis://localhost:6379/0"),
-                   cache_ttl_s=int(os.environ.get("CACHE_TTL_S", 86400)))
+                   cache_ttl_s=int(os.environ.get("CACHE_TTL_S", 86400)),
+                   rate_per_minute=int(os.environ.get("RATE_LIMIT_PER_MINUTE", 20)),
+                   daily_budget_usd=float(os.environ.get("DAILY_BUDGET_USD", 1.0)))
