@@ -310,7 +310,7 @@ def main(argv=None) -> int:
         for x in rows:
             f.write(json.dumps(x, ensure_ascii=False) + "\n")
     meta = {"run": run, "label": a.label, "model": health.get("model"), "prompt_version": health.get("prompt_version"),
-            "questions": len(qs), "repeat": a.repeat, "server_start_s": round(start_s, 2),
+            "prefetch": health.get("prefetch"), "questions": len(qs), "repeat": a.repeat, "server_start_s": round(start_s, 2),
             "question_ids": [q["id"] for q in qs], "wall_s": round(time.time() - wall0, 1),
             "kept_awake": awake is not None}
     s = summarize(rows, meta)

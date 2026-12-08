@@ -97,7 +97,7 @@ def create_app(settings: Settings | None = None,
     async def health(rt: Runtime = Depends(get_runtime)) -> dict:
         return {"status": "ok", "model": getattr(rt.model, "name", None), "prompt_version": rt.prompt_version,
                 "tms_mcp": rt.mcp is not None, "cache": rt.cache.redis is not None,
-                "limits": rt.limiter.redis is not None}
+                "limits": rt.limiter.redis is not None, "prefetch": rt.prefetch_k}
 
     @app.post("/v1/ask", response_model=AskResponse,
               responses={429: {"model": ErrorResponse}, 503: {"model": ErrorResponse}})

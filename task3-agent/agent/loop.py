@@ -108,6 +108,14 @@ NOT_CONFIRMED = ("ERROR: not_confirmed: the user did not allow {tool}; nothing w
                  "request; tell the user that nothing was created.")
 ALREADY_DECLINED = ("ERROR: not_confirmed: the user already declined a change in this request, so {tool} was not run and the "
                     "user was not asked again; nothing was changed. Tell the user that nothing was created.")
+DUPLICATE = ("ERROR: duplicate_call: {tool} was already called with exactly these arguments in this request; its result is "
+             "above. Do not repeat it: answer from what you have (say so if the documents do not cover the question) or "
+             "call a tool with different arguments.")
+
+
+def _call_key(name: str, args: dict | None) -> tuple[str, str] | None:
+    """The identity of a call: the tool and its validated arguments (defaults filled in, key order ignored)."""
+    return None if args is None else (name, json.dumps(args, sort_keys=True, ensure_ascii=False, default=str))
 
 
 async def _maybe_await(value):
@@ -233,6 +241,10 @@ async def arun_agent(question: str, model: ChatModel, tools: ToolRegistry, limit
     changes: list[dict] = []                # side-effect tools that ran (for the receipt)
     observations: list[tuple[str, str]] = []
     last_text: str | None = None
+    # Calls that already ran successfully in this request. The same call again is not run (task 4, step 2.4: with the
+    # prefetch the model repeated the identical search up to 7 times and ran out of tokens). A FAILED call may be
+    # repeated: a retry after a fault is legitimate.
+    done_calls: set[tuple[str, str]] = set()
     trace.log("start", question=question, model=getattr(model, "name", "?"), tools=[s["function"]["name"] for s in schemas],
               tool_versions={t.name: t.version for t in tools.tools.values() if t.version}, limits=vars(limits),
               memory=memory or [], user_message=user_text if user_text != question else None)
@@ -247,6 +259,7 @@ async def arun_agent(question: str, model: ChatModel, tools: ToolRegistry, limit
             calls.append({"step": 0, "name": PREFETCH_TOOL, "args": out.args, "ok": True, "error_kind": None,
                           "attempts": out.attempts, "confirmed": None, "prefetch": True})
             observations.append((PREFETCH_TOOL, out.content))
+            done_calls.add(_call_key(PREFETCH_TOOL, out.args))
             await emit("tool", {"step": 0, "name": PREFETCH_TOOL, "ok": True, "error_kind": None})
 
     def finish(reason: str, answer: str) -> AgentResult:
@@ -290,9 +303,13 @@ async def arun_agent(question: str, model: ChatModel, tools: ToolRegistry, limit
             await emit("tool_start", {"step": step, "name": call.name})
             confirmed = None
             out = None
+            key = _call_key(call.name, tools.check_args(call.name, call.arguments)[0]) if tool is not None else None
             if budget.tool_calls >= limits.max_tool_calls:
                 # a model can ask for dozens of calls in one step (41 in the first evaluation run): the extra ones never run
                 out = ToolOutcome(False, TOOL_LIMIT.format(n=limits.max_tool_calls), "limit")
+            elif key is not None and key in done_calls:
+                # not run, not counted against the tool budget, nobody asked: the model already has this result
+                out = ToolOutcome(False, DUPLICATE.format(tool=call.name), "duplicate_call", json.loads(key[1]))
             elif tool is not None and tool.side_effect:
                 # The gate is here, in code: the tool runs only after a "yes" for exactly these arguments.
                 args, bad = tools.check_args(call.name, call.arguments)
@@ -316,6 +333,8 @@ async def arun_agent(question: str, model: ChatModel, tools: ToolRegistry, limit
                 left = budget.remaining_s()
                 out = await asyncio.to_thread(tools.execute, call.name, call.arguments, min(limits.tool_timeout_s, left),
                                               time_left_s=left)
+                if out.ok and key is not None:
+                    done_calls.add(key)
             calls.append({"step": step, "name": call.name, "args": out.args, "ok": out.ok, "error_kind": out.error_kind,
                           "attempts": out.attempts, "confirmed": confirmed})
             if tool is not None and tool.side_effect and out.attempts > 0:      # it ran: something may have changed

@@ -53,7 +53,12 @@ own `search_corpus` call and usually answers in one model call instead of two (s
 `tool` event with `prefetch: true`. When it finds nothing relevant (a greeting, arithmetic, a TMS question) or the query
 is not English (the tool takes English queries only, so a Ukrainian question is refused at once), the model gets
 nothing and works as without prefetch; the trace has a `prefetch` event. The search goes through the registry like any
-call (faults, retries, timeouts, the tool budget). Evaluation: `python -m evals.run --prefetch on|off`.
+call (faults, retries, timeouts, the tool budget). Evaluation: `python -m evals.run --prefetch on|off`. On by default
+since step 2.4 (before/after: `task4-api/bench/before-after.md`).
+
+**Repeated call guard** (`agent/loop.py`): a tool call with exactly the arguments of a call that already ran
+successfully in the request (the prefetch included) is not run; the model gets `ERROR: duplicate_call` and the call does
+not count against the tool budget. A failed call may be repeated (a retry after a fault).
 
 ## Limits and failures
 - **Limits** per request: 8 model calls, 12 tool calls, 40k tokens, $0.02, 120 s; 20 s per tool call (`config.yaml`).

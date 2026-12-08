@@ -64,6 +64,7 @@ app, c = client_with(model, tmp)
 with c:
     r = c.get("/health")
     check("health: 200 without a key", r.status_code == 200 and r.json()["status"] == "ok")
+    check("health: says whether the prefetch is on (step 2.4)", "prefetch" in r.json())
     r = c.post("/v1/ask", json={"question": "How many days?"})
     check("no key: 401 with WWW-Authenticate", r.status_code == 401 and r.json()["error"] == "unauthorized"
           and r.headers.get("www-authenticate") == "ApiKey")
