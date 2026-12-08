@@ -1,0 +1,27 @@
+# Prices used by bench/cost.py, in USD per 1M tokens (or per request where said). Checked on the date below from the
+# public model lists of OpenRouter (no key needed); re-check before using the numbers again: prices change.
+checked: 2026-12-08
+sources:
+  - https://openrouter.ai/api/v1/models
+  - https://openrouter.ai/api/v1/embeddings/models
+  - https://openrouter.ai/api/v1/rerank/models
+
+model:                                   # the agent's model (task3-agent/config.yaml), every request
+  id: openai/gpt-4o-mini
+  input: 0.15
+  output: 0.60
+  input_cache_read: 0.075                # provider prompt cache: a repeated prefix of >= 1024 tokens
+
+judge:                                   # the LLM judge of task 2: only in the manual evaluation, never per request
+  id: openai/gpt-4o
+  input: 2.50
+  output: 10.00
+
+# Embedding and rerank run LOCALLY in the API (fastembed on the CPU): $0 to a provider. For comparison, what the same
+# step would cost through a hosted API of the same kind:
+embedding_hosted:
+  id: baai/bge-base-en-v1.5              # the closest hosted model to the local bge-small-en-v1.5
+  input: 0.005
+rerank_hosted:
+  - {id: cohere/rerank-5-fast, input: 0.02}              # per 1M tokens of query + passages
+  - {id: cohere/rerank-v3.5, per_request: 0.002}         # per search (one rerank call)

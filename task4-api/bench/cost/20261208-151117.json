@@ -1,0 +1,65 @@
+{
+  "requests_measured": 66,
+  "prices_checked": "2026-12-08",
+  "per_request": {
+    "n": 66,
+    "cost_usd": 0.0006921666666666667,
+    "tokens_in": 7535.424242424242,
+    "tokens_out": 74.4090909090909,
+    "steps": 2.196969696969697,
+    "searches": 1.1666666666666667,
+    "embed_query_s": 0.009265151515151516,
+    "rerank_s": 0.6451454545454546,
+    "query_tokens": 16.0
+  },
+  "model": {
+    "reported_per_1000_usd": 0.6921666666666667,
+    "list_price_per_1000_usd": 1.174959090909091,
+    "input_share_of_list": 0.9620025455431715,
+    "reported_share_of_list": 0.5890985243844724,
+    "implied_cached_input_share": 0.8542627616094757,
+    "output_part_per_1000_usd": 0.044645454545454544
+  },
+  "embedding": {
+    "local_per_1000_usd": 0.0,
+    "cpu_s_per_1000": 9.265151515151516,
+    "tokens_per_request": 18.666666666666668,
+    "hosted_id": "baai/bge-base-en-v1.5",
+    "hosted_per_1000_usd": 9.333333333333333e-05
+  },
+  "rerank": {
+    "local_per_1000_usd": 0.0,
+    "cpu_s_per_1000": 645.1454545454545,
+    "tokens_per_request": 6603.515078889555,
+    "hosted": [
+      {
+        "id": "cohere/rerank-5-fast",
+        "per_request_usd": 0.0001320703015777911,
+        "per_1000_usd": 0.1320703015777911
+      },
+      {
+        "id": "cohere/rerank-v3.5",
+        "per_request_usd": 0.0023333333333333335,
+        "per_1000_usd": 2.3333333333333335
+      }
+    ]
+  },
+  "judge": {
+    "per_1000_usd": 0.0,
+    "id": "openai/gpt-4o",
+    "note": "not in the path of a request; only in the manual evaluation of task 2"
+  },
+  "total_per_1000_usd": 0.6921666666666667,
+  "with_cache": {
+    "0%": 0.6921666666666667,
+    "20%": 0.5537333333333333,
+    "50%": 0.34608333333333335
+  },
+  "worst_case_per_1000_usd": 20.0,
+  "requests_per_daily_budget": 1444,
+  "evaluation_run": {
+    "run": "20261128-164246",
+    "runs": 147,
+    "cost_usd": 0.09735
+  }
+}

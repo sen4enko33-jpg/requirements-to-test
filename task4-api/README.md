@@ -217,6 +217,10 @@ measured by the client; the split by stage (model, embedding, vector, BM25, rera
 the trace of each request. A `model_error` or a request during which the machine slept does not count (on macOS the
 benchmark keeps the machine awake with `caffeinate`). Results: `REPORT.md` (later in step 2).
 
+`python -m bench.cost bench/runs/<run>` turns the usage of a run into the cost of 1000 requests (`bench/cost/<run>.md`):
+the model from the cost the provider reported, the local embedding and reranker as CPU time (with what a hosted API
+would charge for them), the judge (not per request). Prices: `bench/prices.yaml`, with the date they were checked.
+
 ## How it works
 
 - **Async**: the agent loop of task 3 is a coroutine (`arun_agent`) on `AsyncOpenAI`; the tools (Chroma, SQLite, the
