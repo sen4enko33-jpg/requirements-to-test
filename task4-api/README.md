@@ -28,6 +28,9 @@ docker compose up --build          # or: make up
 - The image (`task4-api/Dockerfile`) has the corpus and the search of task 2 and the agent of task 3; the embedding
   model, the reranker and the Chroma index are made **at build time** (the first build takes a few minutes and
   downloads ~150 MB of models), so the container starts without downloads. It runs as a non-root user.
+  It installs `requirements-image.txt`: the search of task 2 without its ingestion libraries (pymupdf, python-docx,
+  beautifulsoup4, lxml; the API reads `chunks.jsonl`, not the raw documents), with the same pins as task 2 and task 3
+  (`tests/test_image_requirements.py` fails if they drift apart).
 - Secrets are never in the image: `.env` is excluded by `.dockerignore` and passed to the container by `env_file`.
 - State in volumes: `tms` (the TMS of task 3), `traces` (a trace per request), `redis`. `docker compose down -v`
   deletes them.

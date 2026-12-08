@@ -1,0 +1,20 @@
+# What the Docker image installs (task4-api/Dockerfile): the API, the agent of task 3 and the SEARCH of task 2, without
+# the ingestion of task 2 (pymupdf, python-docx, beautifulsoup4, lxml: only rag/ingest reads raw documents; the API
+# reads chunks.jsonl). task2-rag/requirements.txt is not changed (homework 2 is closed), so this list repeats its pins:
+# KEEP THE VERSIONS EQUAL to task2-rag/requirements.txt and task3-agent/requirements.txt (the retrieval metrics depend
+# on them). The local venv and CI still install the full files.
+-r requirements.txt
+# task 2: LLM client and search
+pydantic==2.14.2
+pyyaml==6.0.3
+python-dotenv==1.2.4
+tenacity==9.2.1
+openai==3.46.0
+fastembed==0.9.1
+chromadb==1.5.9
+rank_bm25==0.2.2
+onnxruntime==1.23.2
+numpy==2.2.6
+tokenizers==0.23.3
+# task 3: the MCP server of the TMS
+mcp==2.3.0
