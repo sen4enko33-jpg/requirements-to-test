@@ -1,0 +1,25 @@
+# The build context of the API image is the repository root (compose.yaml): only task2-rag (corpus, search),
+# task3-agent (the agent, the TMS MCP server) and task4-api (the API) go in. Never secrets, local data or venvs.
+.git
+.github
+.claude
+.idea
+.env
+.env.*
+!.env.example
+**/.venv
+**/__pycache__
+**/*.pyc
+**/.DS_Store
+task1-extraction
+# built inside the image (models, index); the raw documents are not read at run time (chunks.jsonl is)
+task2-rag/rag/.cache
+task2-rag/rag/data/chroma
+task2-rag/rag/data/chunks_fixed.jsonl
+task2-rag/rag/data/raw
+task2-rag/rag/data/_preview
+# local state: the TMS, memory, feedback, traces, eval runs of a developer's machine
+task3-agent/data
+task3-agent/traces
+task4-api/traces
+task4-api/data

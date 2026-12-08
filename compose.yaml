@@ -1,0 +1,44 @@
+# The API of task 4 and its Redis, one command:  docker compose up --build   (or: make up)
+# Needs .env in the repository root with OPENROUTER_API_KEY and API_KEYS (see .env.example). Then:
+#   curl localhost:8040/health
+name: requirements-agent
+
+services:
+  api:
+    build:
+      context: .
+      dockerfile: task4-api/Dockerfile
+    image: requirements-agent-api
+    env_file: .env                          # the secrets: only here, never in the image or in this file
+    environment:
+      REDIS_URL: redis://redis:6379/0       # overrides a localhost REDIS_URL of .env
+    ports:
+      - "${API_PORT:-8040}:8040"
+    depends_on:
+      redis:
+        condition: service_healthy
+    volumes:
+      - tms:/app/task3-agent/data           # the TMS (test cases) outlives the container
+      - traces:/app/task4-api/traces        # one JSONL trace per request
+    stop_grace_period: 30s                  # > --timeout-graceful-shutdown (20 s) of uvicorn: jobs are saved first
+    restart: unless-stopped
+
+  redis:
+    image: redis:7.4-alpine
+    # appendonly: the counters of the limits and the state of the jobs survive a restart of Redis.
+    # No maxmemory eviction: an evicted counter would reset a client's limits; the cache keys expire by their TTL.
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+    # no ports: Redis is reachable only by the API inside the compose network
+
+volumes:
+  tms:
+  traces:
+  redis:

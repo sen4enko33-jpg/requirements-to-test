@@ -8,18 +8,42 @@ client -> POST /v1/ask (X-API-Key) -> rate limit + daily budget (Redis) -> cache
 client -> POST /v1/jobs -> 202 job_id ... background: the same path per question ... GET /v1/jobs/{id} (state in Redis)
 ```
 
-Status: step 1.6 of the case (FastAPI endpoints, schemas, API keys, SSE stream, cache, rate limit and daily budget in
-Redis, background jobs). Docker and CI come in the next sub-step. **Redis is required**: without it every `/v1`
-request gets 503 (the limits cannot be checked).
+Status: step 1 of the case (FastAPI endpoints, schemas, API keys, SSE stream, cache, rate limit and daily budget in
+Redis, background jobs, Docker + compose, CI). **Redis is required**: without it every `/v1` request gets 503 (the
+limits cannot be checked); compose starts it.
 
-## Run
+## Run (Docker, one command)
 
-Set up task 3 first (its README: venv, index of task 2), then:
+From the repository root, with only Docker installed:
+
+```bash
+cp .env.example .env
+# in .env: OPENROUTER_API_KEY=<your key>, and API_KEYS=my-client:<a random key>; make one with
+python3 -c "import secrets; print(secrets.token_hex(16))"
+docker compose up --build          # or: make up
+```
+
+- `compose.yaml` starts two containers: `api` (this server, port 8040) and `redis` (only inside the compose network,
+  with an append-only file, so the limits and the jobs survive a restart of Redis).
+- The image (`task4-api/Dockerfile`) has the corpus and the search of task 2 and the agent of task 3; the embedding
+  model, the reranker and the Chroma index are made **at build time** (the first build takes a few minutes and
+  downloads ~150 MB of models), so the container starts without downloads. It runs as a non-root user.
+- Secrets are never in the image: `.env` is excluded by `.dockerignore` and passed to the container by `env_file`.
+- State in volumes: `tms` (the TMS of task 3), `traces` (a trace per request), `redis`. `docker compose down -v`
+  deletes them.
+- `docker compose stop` gives running background jobs 20 s (`--timeout-graceful-shutdown`), then they are saved as
+  `interrupted`; compose kills the container after 30 s.
+- Check a running server without spending anything: `API_KEY=<your key> python3 task4-api/smoke.py` (no model call:
+  health, Redis, the TMS MCP server, 401, 422, 404).
+
+### Without Docker
+
+Set up task 3 first (its README: venv, index of task 2) and run a Redis (`redis-server`, or
+`docker run -p 6379:6379 redis:7.4-alpine`), then:
 
 ```bash
 cd task4-api
-../task3-agent/.venv/bin/pip install -r requirements.txt
-# .env in the repository root: OPENROUTER_API_KEY=... and API_KEYS=client_id:key (see ../.env.example)
+../task3-agent/.venv/bin/pip install -r requirements-dev.txt     # requirements.txt + fakeredis for the tests
 ../task3-agent/.venv/bin/uvicorn api.app:app --port 8040
 ```
 
@@ -195,3 +219,8 @@ the safe error).
 ```bash
 for t in tests/test_*.py; do ../task3-agent/.venv/bin/python $t | tail -1; done
 ```
+
+The model is replaced through `app.dependency_overrides`, Redis by `fakeredis`, the search by a one-passage fake: the
+tests download nothing and call no service. CI (`.github/workflows/api.yml`, every push and pull request) runs them
+together with the tests of task 3, then builds the image, starts it with a real Redis (`docker compose up --wait`)
+and runs `smoke.py` against it; no secret is needed.

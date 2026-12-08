@@ -1,0 +1,3 @@
+# The offline tests: pip install -r requirements-dev.txt (includes requirements.txt)
+-r requirements.txt
+fakeredis==2.41.0        # Redis in memory, no server

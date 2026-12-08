@@ -1,7 +1,7 @@
 # API of task 4 over the agent of task 3 (which imports the search of task 2):
 #   pip install -r requirements.txt -r ../task3-agent/requirements.txt -r ../task2-rag/requirements.txt
+# The tests need requirements-dev.txt as well (fakeredis); the Docker image installs only this file.
 fastapi==0.165.1
 uvicorn==0.54.0
 httpx==0.28.1            # also the test client of FastAPI
 redis==8.2.0             # cache, rate limit, jobs (redis.asyncio)
-fakeredis==2.41.0        # tests only: Redis in memory, no server

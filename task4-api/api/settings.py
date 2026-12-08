@@ -5,7 +5,7 @@
   OPENROUTER_API_KEY  the key of the model (as in task 3)
   TASK3_AGENT_DIR   where the agent of task 3 is (default ../task3-agent)
   API_TRACE_DIR     one JSONL trace per request (default task4-api/traces, not in git)
-  REDIS_URL         the cache and the limits (later also the jobs); default redis://localhost:6379/0
+  REDIS_URL         the cache, the limits and the jobs; default redis://localhost:6379/0
   CACHE_TTL_S       how long a cached answer lives (default 86400 = 24 h)
   RATE_LIMIT_PER_MINUTE  requests per minute per API key (default 20)
   DAILY_BUDGET_USD  money per API key per UTC day (default 1.0)
