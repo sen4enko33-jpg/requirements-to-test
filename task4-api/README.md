@@ -92,7 +92,8 @@ curl -N -X POST localhost:8040/v1/ask/stream -H "X-API-Key: $KEY" -H 'Content-Ty
   `stop_reason: cancelled`.
 - The model call streams (`stream=True` with the usage in the last chunk). A failed call is retried only before the first
   token: after it a retry would send the text twice, so the request ends as a partial result (`model_error`).
-- The trace records `first_token` (its `t` is the time to the first token, used by the benchmark of step 2).
+- The trace records `first_token` (its `t` is the time to the first token, used by the benchmark of step 2), and every
+  search its `stages` (embedding, vector, BM25, rerank; see the README of task 3).
 
 Errors are JSON with `error` and `detail`:
 

@@ -60,7 +60,9 @@ code asks a person. The model never sees the server's `create_test_case`, so it 
 - **Receipt**: the code adds to the answer what really changed ("Changes made in this request: created test case
   TC-0001"), taken from the tool results, so the user sees it even when the model's own answer is wrong.
 - **Trace**: every model call, tool call, confirmation and stop is a JSON line in `traces/`
-  (eval: `evals/runs/*/traces/`).
+  (eval: `evals/runs/*/traces/`). A model call has `latency_s`, a streamed one also `first_token`; a tool call has
+  `latency_s` and `stages`: the time of embedding the query, the vector search, BM25 and the reranker inside
+  `search_corpus` (`tools/timing.py`, the retriever of task 2 is wrapped, not changed).
 
 ## The TMS MCP server
 [`mcp_server/tms_server.py`](mcp_server/tms_server.py) serves the TMS (SQLite, `data/tms.db`):

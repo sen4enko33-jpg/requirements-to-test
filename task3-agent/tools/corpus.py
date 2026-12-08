@@ -14,6 +14,7 @@ from functools import cached_property
 from pathlib import Path
 
 from .extra_corpus import EXTRA_DIR, CombinedStore, MemoryStore, load_extra
+from .timing import instrument
 
 TASK2 = Path(os.environ.get("TASK2_RAG_DIR", Path(__file__).resolve().parents[2] / "task2-rag")).resolve()
 DATA = TASK2 / "rag" / "data"
@@ -73,6 +74,7 @@ class Corpus:
                 store = CombinedStore(base.store, MemoryStore(extra, embed_docs))
                 self._retriever = Retriever([*base.chunks.values(), *extra], store, base.embed_query, base.rerank,
                                             base.rrf_k, base.candidates, base.rerank_top)
+            instrument(self._retriever)          # the time of embedding, vector, BM25 and rerank goes to the trace
         return self._retriever
 
     def warm_up(self) -> None:

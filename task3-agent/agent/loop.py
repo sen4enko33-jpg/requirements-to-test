@@ -273,7 +273,7 @@ async def arun_agent(question: str, model: ChatModel, tools: ToolRegistry, limit
             observations.append((call.name, out.content))
             trace.log("tool", step=step, call_id=call.id, name=call.name, arguments=call.arguments, ok=out.ok,
                       error_kind=out.error_kind, attempts=out.attempts, attempt_errors=out.errors, result=out.content,
-                      latency_s=round(out.latency_s, 3))
+                      latency_s=round(out.latency_s, 3), stages=out.stages)
             messages.append({"role": "tool", "tool_call_id": call.id, "content": out.content})
             await emit("tool", {"step": step, "name": call.name, "ok": out.ok, "error_kind": out.error_kind})
 

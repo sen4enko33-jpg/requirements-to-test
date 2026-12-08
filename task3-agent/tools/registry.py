@@ -16,6 +16,7 @@ the tool result, so the model can fix the call or tell the user, and the agent k
 """
 from __future__ import annotations
 
+import contextvars
 import json
 import time
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
@@ -23,6 +24,8 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from pydantic import BaseModel, ValidationError
+
+from .timing import collect, rounded
 
 
 class ToolInputError(ValueError):
@@ -97,6 +100,7 @@ class ToolOutcome:
     latency_s: float = 0.0
     attempts: int = 0                      # how many times the tool ran (0 when the call was rejected before running)
     errors: list[str] = field(default_factory=list)   # the error of every failed attempt, for the trace
+    stages: dict | None = None             # seconds of the timed stages inside the call (tools/timing.py), all attempts
 
 
 def _short_validation(e: ValidationError, what: str = "arguments", limit: int = 3) -> str:
@@ -132,7 +136,8 @@ class ToolRegistry:
         # kill the thread: a timed-out tool may still finish in the background, its result is ignored.
         pool = ThreadPoolExecutor(max_workers=1)
         try:
-            result = pool.submit(tool.fn, args).result(timeout=timeout_s)
+            # copy_context: the worker thread sees the stage collection of this call (tools/timing.py)
+            result = pool.submit(contextvars.copy_context().run, tool.fn, args).result(timeout=timeout_s)
         except ToolInputError as e:
             return "invalid_args", str(e), None
         except ToolUnavailable as e:
@@ -181,7 +186,13 @@ class ToolRegistry:
 
     def execute(self, name: str, raw_args: str, timeout_s: float, time_left_s: float | None = None) -> ToolOutcome:
         """timeout_s: limit of one attempt; time_left_s: time left for the whole request (retries and pauses stop
-        when it runs out; None = only timeout_s counts)."""
+        when it runs out; None = only timeout_s counts). The outcome carries the time of the stages inside the call."""
+        with collect() as stages:
+            out = self._execute(name, raw_args, timeout_s, time_left_s)
+        out.stages = rounded(stages)
+        return out
+
+    def _execute(self, name: str, raw_args: str, timeout_s: float, time_left_s: float | None = None) -> ToolOutcome:
         start = time.perf_counter()
         deadline = start + (time_left_s if time_left_s is not None else timeout_s * self.retry.max_attempts + 60)
 
