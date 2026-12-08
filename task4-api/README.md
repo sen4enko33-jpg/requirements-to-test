@@ -108,7 +108,7 @@ A partial answer (a limit of task 3 or the model service down) is 200 with `comp
 
 ## Cache of answers (Redis)
 
-An answer is stored in Redis (`REDIS_URL`, TTL `CACHE_TTL_S`, default 24 h) and the same question is answered from it
+An answer is stored in Redis (`REDIS_URL`, TTL `CACHE_TTL_S`, default 24 h; `0` turns the cache off) and the same question is answered from it
 without a model call: `cached: true`, `usage` all zero, `cached_run_id` = the request that made the answer. In the
 stream a hit is `start` (`cached: true`) followed by `done`.
 
@@ -202,6 +202,20 @@ the safe error).
 - jobs here are at most 20 questions, a minute or two: losing an interrupted one and saying so honestly is cheaper than
   a worker. With longer jobs, many of them, or several API instances behind a balancer (where the process that took the
   job may not be the one that is up), a queue with a worker would be the right choice.
+
+## Benchmark (step 2)
+
+```bash
+docker run -d --rm --name bench-redis -p 6390:6379 redis:7.4-alpine
+../task3-agent/.venv/bin/python -m bench.run --repeat 3 --redis-url redis://localhost:6390/0   # ~$0.05, real model
+```
+
+`bench/run.py` starts the API with the cache off (`CACHE_TTL_S=0`), sends 22 different questions of the test set of
+task 2 (answerable, traps, unanswerable) `--repeat` times through `/v1/ask/stream` after one cold request, and writes
+`bench/runs/<date-time>/` (results.jsonl, summary.json, summary.md; the traces stay local). TTFT and end-to-end are
+measured by the client; the split by stage (model, embedding, vector, BM25, rerank, other tools, overhead) comes from
+the trace of each request. A `model_error` or a request during which the machine slept does not count (on macOS the
+benchmark keeps the machine awake with `caffeinate`). Results: `REPORT.md` (later in step 2).
 
 ## How it works
 

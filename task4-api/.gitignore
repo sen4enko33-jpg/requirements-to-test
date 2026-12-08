@@ -1,3 +1,6 @@
 # one trace per API request (may contain the questions of clients)
 /traces/
 /data/
+# the traces of a benchmark run hold the passages of the documents; the numbers are in results.jsonl
+/bench/runs/*/traces/
+/bench/runs/*/server.log

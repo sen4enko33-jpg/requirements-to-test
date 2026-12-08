@@ -197,5 +197,32 @@ with c:
     off = c.get("/health").json()["cache"]
 check("health: cache on / off", on is True and off is False)
 
+# --- CACHE_TTL_S=0 turns the cache off (the benchmark measures the agent, not the cache)
+check("ttl 0 -> no cache even with Redis", AnswerCache(fakeredis.FakeAsyncRedis(), 0).redis is None)
+server, m = fakeredis.FakeServer(), Scripted()
+app = None
+
+
+def no_cache_build(trace_dir):
+    inner = light_build(trace_dir, redis=fake_redis(server))
+
+    async def build(settings):
+        rt = await inner(settings)
+        rt.cache = AnswerCache(rt.cache.redis, 0)
+        return rt
+    return build
+
+
+from fastapi.testclient import TestClient  # noqa: E402
+from api.app import create_app, get_model  # noqa: E402
+app = create_app(Settings(api_keys={"k" * 32: "qa-team"}), build=no_cache_build(tmp))
+app.dependency_overrides[get_model] = lambda: m
+with TestClient(app) as c:
+    rs = [c.post("/v1/ask", headers=HEAD, json={"question": Q}).json() for _ in range(2)]
+    health = c.get("/health").json()
+check("ttl 0: the same question twice -> the agent runs twice, nothing stored",
+      [r["cached"] for r in rs] == [False, False] and m.calls == 4 and fakeredis.FakeRedis(server=server).keys("answer:*") == []
+      and health["cache"] is False)
+
 print(f"\n{'FAILED: ' + str(len(FAILED)) if FAILED else 'all checks passed'}")
 sys.exit(1 if FAILED else 0)

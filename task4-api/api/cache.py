@@ -72,10 +72,11 @@ def cacheable(result) -> tuple[bool, str]:
 
 
 class AnswerCache:
-    """redis: a redis.asyncio client (fakeredis in the tests); None = no cache."""
+    """redis: a redis.asyncio client (fakeredis in the tests); None = no cache. ttl_s <= 0 turns the cache off as well
+    (CACHE_TTL_S=0: the benchmark of step 2 measures the agent, not the cache)."""
 
     def __init__(self, redis, ttl_s: int = 86400):
-        self.redis, self.ttl_s = redis, ttl_s
+        self.redis, self.ttl_s = (redis if ttl_s > 0 else None), ttl_s
 
     async def get(self, key: str) -> dict | None:
         if self.redis is None:
