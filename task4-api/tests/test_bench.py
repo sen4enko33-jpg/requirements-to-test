@@ -57,6 +57,12 @@ check("breakdown: model calls summed, cached input tokens too", b["model_s"] == 
 check("breakdown: search and its stages", b["search_s"] == 0.7 and b["rerank_s"] == 0.6 and b["searches"] == 1
       and abs(b["search_other_s"] - 0.08) < 1e-9)
 check("breakdown: other tools apart", b["tools_other_s"] == 0.05 and b["tools_other"] == ["get_passage"])
+pre = breakdown([{"t": 0.0, "event": "start"},
+                 {"t": 0.5, "event": "prefetch", "latency_s": 0.5, "stages": {"rerank_s": 0.45}},
+                 {"t": 0.6, "event": "tool", "name": "search_corpus", "latency_s": 0.6, "prefetch": True, "stages": {"rerank_s": 0.5}}])
+check("breakdown: a prefetch counts as a search, used (given to the model) or not",
+      pre["searches"] == 2 and pre["search_s"] == 1.1 and pre["rerank_s"] == 0.95
+      and (pre["prefetch_used"], pre["prefetch_unused"]) == (1, 1))
 check("breakdown: model TTFT and server time from the start event", b["model_ttft_s"] == 2.29 and b["server_s"] == 3.0)
 
 

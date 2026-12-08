@@ -47,6 +47,14 @@ or the JSON Schema of the MCP server.
 Before writing, `create_test_ticket` checks that the requirement exists and was found in this conversation. Then the
 code asks a person. The model never sees the server's `create_test_case`, so it cannot skip these steps.
 
+**Prefetch** (`config.yaml` `prefetch`, task 4 step 2.4): before the first model call the code runs `search_corpus` with
+the question itself. When it finds relevant passages (above the relevance floor of task 2) the model gets them as its
+own `search_corpus` call and usually answers in one model call instead of two (search, then answer); the trace has a
+`tool` event with `prefetch: true`. When it finds nothing relevant (a greeting, arithmetic, a TMS question) or the query
+is not English (the tool takes English queries only, so a Ukrainian question is refused at once), the model gets
+nothing and works as without prefetch; the trace has a `prefetch` event. The search goes through the registry like any
+call (faults, retries, timeouts, the tool budget). Evaluation: `python -m evals.run --prefetch on|off`.
+
 ## Limits and failures
 - **Limits** per request: 8 model calls, 12 tool calls, 40k tokens, $0.02, 120 s; 20 s per tool call (`config.yaml`).
   On a limit the agent stops, returns what it has, and the reason goes to the trace.

@@ -110,6 +110,7 @@ def breakdown(events: list[dict]) -> dict:
     request to the first token of the model (trace time); search_s / search stages: search_corpus; tools_other_s: every
     other tool (get_passage, the TMS ...)."""
     out = {"model_s": 0.0, "model_calls": 0, "tokens_cached": 0, "search_s": 0.0, "searches": 0, "tools_other_s": 0.0, "tools_other": [],
+           "prefetch_used": 0, "prefetch_unused": 0,
            **{s: 0.0 for s in STAGES}, "model_ttft_s": None, "server_s": None}
     start = next((e["t"] for e in events if e["event"] == "start"), None)
     for e in events:
@@ -117,8 +118,10 @@ def breakdown(events: list[dict]) -> dict:
             out["model_s"] += e.get("latency_s") or 0.0
             out["model_calls"] += 1
             out["tokens_cached"] += e.get("tokens_cached") or 0
-        elif e["event"] == "tool":
-            if e["name"] == "search_corpus":
+        elif e["event"] == "tool" or e["event"] == "prefetch":
+            if e["event"] == "prefetch" or e.get("prefetch"):     # the search before the first model call (step 2.4)
+                out["prefetch_used" if e["event"] == "tool" else "prefetch_unused"] += 1
+            if e["event"] == "prefetch" or e["name"] == "search_corpus":
                 out["search_s"] += e.get("latency_s") or 0.0
                 out["searches"] += 1
                 for s in STAGES:

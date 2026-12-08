@@ -63,6 +63,12 @@ class Runtime:
     closers: list = field(default_factory=list)
 
     @property
+    def prefetch_k(self) -> int | None:
+        """k of the prefetch (task3-agent/config.yaml, step 2.4); None = off."""
+        p = self.cfg.get("prefetch") or {}
+        return int(p.get("k", 5)) if p.get("enabled") else None
+
+    @property
     def prompt_version(self) -> str:
         return str(self.cfg.get("system_prompt", "?"))
 
@@ -80,7 +86,7 @@ class Runtime:
         m = self.cfg.get("model", {})
         return {"model": getattr(model, "name", "?"), "temperature": m.get("temperature"), "max_tokens": m.get("max_tokens"),
                 "prompt_version": self.prompt_version, "prompt": sha(self.system_prompt), "tools": sha(tools.schemas()),
-                "corpus": self.corpus_version, "limits": vars(self.limits)}
+                "corpus": self.corpus_version, "limits": vars(self.limits), "prefetch": self.prefetch_k}
 
     def tools(self, session: Session) -> ToolRegistry:
         """The tools of one request, bound to its session. Test cases are written only through the MCP server."""
@@ -196,7 +202,7 @@ async def run_question(rt: Runtime, model, question: str, client_id: str, on_eve
                                  "prompt_version": rt.prompt_version, "cached": False})
     try:
         result = await arun_agent(question, model, tools, rt.limits, rt.system_prompt, trace,
-                                  confirm=deny_all, on_event=on_event)
+                                  confirm=deny_all, on_event=on_event, prefetch=rt.prefetch_k)
     except asyncio.CancelledError:
         trace.log("stop", stop_reason="cancelled", complete=False, answer=None)
         raise

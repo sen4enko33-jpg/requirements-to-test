@@ -71,6 +71,12 @@ def setup_tms(task: dict, tms: Tms | None = None) -> Tms:
     return tms
 
 
+def prefetch_k(cfg: dict) -> int | None:
+    """k of the prefetch of config.yaml, None when it is off (agent/loop.py, _prefetch)."""
+    p = cfg.get("prefetch") or {}
+    return int(p.get("k", 5)) if p.get("enabled") else None
+
+
 def run_task(task: dict, rep: int, cfg: dict, model, corpus: Corpus, system_prompt: str, trace_dir: Path | None,
              sleep=None, tms: Tms | None = None, mcp=None) -> dict:
     """One run of one task -> a result row. A crash of the agent run is recorded as a failed task with the error (the other
@@ -91,7 +97,7 @@ def run_task(task: dict, rep: int, cfg: dict, model, corpus: Corpus, system_prom
                                extra_tools=mcp_tools(mcp, cfg["mcp"]["tms"].get("hidden", ())) if mcp else [],
                                ticket_store=McpTmsStore(mcp))     # no server -> writes are unavailable
         facts = task.get("setup", {}).get("memory", [])           # the long-term memory the task starts with
-        r = run_agent(task["question"], model, tools, limits, system_prompt, trace, confirm=confirm,
+        r = run_agent(task["question"], model, tools, limits, system_prompt, trace, confirm=confirm, prefetch=prefetch_k(cfg),
                       memory=facts, memory_block=render_block(facts))
     except Exception as e:                                 # a bug of the harness or the agent: recorded, the run goes on
         row.update(passed=False, error=f"{type(e).__name__}: {e}", traceback=traceback.format_exc(),
@@ -184,10 +190,13 @@ def main() -> int:
     ap.add_argument("--only", help="comma-separated task ids")
     ap.add_argument("--category", help="comma-separated categories")
     ap.add_argument("--out", help="output folder (default evals/runs/<date-time>)")
+    ap.add_argument("--prefetch", choices=("on", "off"), help="override prefetch.enabled of config.yaml (A/B on one code)")
     a = ap.parse_args()
 
     load_dotenv(ROOT / ".env"); load_dotenv(ROOT.parent / ".env")
     cfg = yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8"))
+    if a.prefetch:
+        cfg["prefetch"] = {**(cfg.get("prefetch") or {}), "enabled": a.prefetch == "on"}
     key = (os.getenv(cfg["model"]["api_key_env"]) or "").strip()
     if key in {"", "your-key-here"}:
         sys.exit(f"no {cfg['model']['api_key_env']} in .env")
@@ -211,7 +220,7 @@ def main() -> int:
     tms = Tms(out / "tms.db")       # one file for the run, cleared for every task; the MCP server reads it
     mcp = open_server(cfg, "tms", db=tms.path)
     meta = {"run": run_name, "mcp_tools": [t.name for t in mcp.tools] if mcp else [], "model": model.name, "system_prompt": cfg["system_prompt"], "repeat": a.repeat,
-            "tasks_file": str(TASKS.relative_to(ROOT))}
+            "tasks_file": str(TASKS.relative_to(ROOT)), "prefetch": prefetch_k(cfg)}
 
     rows = []
     with (out / "results.jsonl").open("w", encoding="utf-8") as f:

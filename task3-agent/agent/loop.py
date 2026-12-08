@@ -124,7 +124,8 @@ async def _ask(confirm: Confirmer, tool: str, args: dict):
 
 def run_agent(question: str, model: ChatModel, tools: ToolRegistry, limits: Limits, system_prompt: str,
               trace: Trace | None = None, history: list[dict] | None = None, clock=None,
-              confirm: Confirmer | None = None, memory: list[str] | None = None, memory_block: str = "") -> AgentResult:
+              confirm: Confirmer | None = None, memory: list[str] | None = None, memory_block: str = "",
+              prefetch: int | None = None) -> AgentResult:
     """The agent for synchronous code (CLI, evaluations, tests): runs arun_agent on a new event loop. Must not be called
     from a running event loop (an API server awaits arun_agent instead)."""
     try:
@@ -137,7 +138,7 @@ def run_agent(question: str, model: ChatModel, tools: ToolRegistry, limits: Limi
     async def once() -> AgentResult:
         try:
             return await arun_agent(question, model, tools, limits, system_prompt, trace, history, clock, confirm,
-                                    memory, memory_block)
+                                    memory, memory_block, prefetch=prefetch)
         finally:
             close = getattr(model, "aclose_owned", None)     # the model's own HTTP client belongs to this loop
             if close is not None:
@@ -147,6 +148,40 @@ def run_agent(question: str, model: ChatModel, tools: ToolRegistry, limits: Limi
 
 
 OnEvent = Callable[[str, dict], Awaitable[None] | None]
+
+
+PREFETCH_TOOL = "search_corpus"
+
+
+async def _prefetch(question: str, k: int, tools: ToolRegistry, limits: Limits, budget, trace: Trace):
+    """Search the corpus for the question itself before the first model call (task 4, step 2.4): a question about the
+    documents is then usually answered in ONE model call instead of two (search, answer), which saves a whole call:
+    its input (the system prompt and the tool descriptions again) and its latency.
+
+    Only RELEVANT passages reach the model: search_corpus drops hits below the relevance floor of task 2, so a greeting,
+    arithmetic or a question about the TMS finds nothing and the model works as without prefetch. The search runs through
+    the registry like any call (faults, retries, timeouts, stage timing, the session's seen refs) and counts against
+    the tool budget.
+    -> (call_id, arguments, outcome) when passages were found: written to the trace as a `tool` event (prefetch true),
+       because the model sees it like its own call; None otherwise: an event `prefetch` that the model never saw."""
+    args = json.dumps({"query": question, "k": k}, ensure_ascii=False)
+    budget.tool_calls += 1
+    left = budget.remaining_s()
+    out = await asyncio.to_thread(tools.execute, PREFETCH_TOOL, args, min(limits.tool_timeout_s, left), time_left_s=left)
+    try:
+        found = len(json.loads(out.content).get("results", [])) if out.ok else 0
+    except (ValueError, AttributeError):
+        found = 0
+    call_id = "prefetch_0"
+    if found:
+        trace.log("tool", step=0, call_id=call_id, name=PREFETCH_TOOL, arguments=args, ok=True, error_kind=None,
+                  attempts=out.attempts, attempt_errors=out.errors, result=out.content, latency_s=round(out.latency_s, 3),
+                  stages=out.stages, prefetch=True)
+        return call_id, args, out
+    trace.log("prefetch", query=question, k=k, ok=out.ok, error_kind=out.error_kind, found=0,
+              attempts=out.attempts, latency_s=round(out.latency_s, 3), stages=out.stages,
+              note="nothing relevant (or the search failed): nothing was given to the model")
+    return None
 
 
 def _streams(model) -> bool:
@@ -160,7 +195,8 @@ def _streams(model) -> bool:
 async def arun_agent(question: str, model: ChatModel, tools: ToolRegistry, limits: Limits, system_prompt: str,
                      trace: Trace | None = None, history: list[dict] | None = None, clock=None,
                      confirm: Confirmer | None = None, memory: list[str] | None = None,
-                     memory_block: str = "", on_event: OnEvent | None = None) -> AgentResult:
+                     memory_block: str = "", on_event: OnEvent | None = None,
+                     prefetch: int | None = None) -> AgentResult:
     """history: earlier messages of the conversation; clock: replaces time.monotonic in tests;
     confirm: asked before every tool with side_effect=True runs (default: decline, see agent/confirm.py);
     memory, memory_block: the long-term facts of the user and their text for the system prompt (agent/memory.py),
@@ -170,6 +206,8 @@ async def arun_agent(question: str, model: ChatModel, tools: ToolRegistry, limit
       token       {step, text}                    a piece of the model's text (only with a model that streams)
       tool_start  {step, name}                    a tool is about to run (or to be refused)
       tool        {step, name, ok, error_kind}    its result
+    prefetch: k = search the corpus for the question before the first model call (task 4 step 2.4, config `prefetch`);
+      None = off. See _prefetch.
     The final answer is the AgentResult: the text the tokens made can still get a receipt or become a partial result."""
     trace = trace or Trace()
 
@@ -198,6 +236,18 @@ async def arun_agent(question: str, model: ChatModel, tools: ToolRegistry, limit
     trace.log("start", question=question, model=getattr(model, "name", "?"), tools=[s["function"]["name"] for s in schemas],
               tool_versions={t.name: t.version for t in tools.tools.values() if t.version}, limits=vars(limits),
               memory=memory or [], user_message=user_text if user_text != question else None)
+    if prefetch and PREFETCH_TOOL in tools.tools:
+        found = await _prefetch(question, prefetch, tools, limits, budget, trace)
+        if found is not None:                   # relevant passages: the model gets them as its own search_corpus call
+            call_id, args, out = found
+            await emit("tool_start", {"step": 0, "name": PREFETCH_TOOL})
+            messages.append({"role": "assistant", "content": None, "tool_calls": [
+                {"id": call_id, "type": "function", "function": {"name": PREFETCH_TOOL, "arguments": args}}]})
+            messages.append({"role": "tool", "tool_call_id": call_id, "content": out.content})
+            calls.append({"step": 0, "name": PREFETCH_TOOL, "args": out.args, "ok": True, "error_kind": None,
+                          "attempts": out.attempts, "confirmed": None, "prefetch": True})
+            observations.append((PREFETCH_TOOL, out.content))
+            await emit("tool", {"step": 0, "name": PREFETCH_TOOL, "ok": True, "error_kind": None})
 
     def finish(reason: str, answer: str) -> AgentResult:
         complete = reason == ANSWERED

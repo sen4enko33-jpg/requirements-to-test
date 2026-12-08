@@ -1,0 +1,38 @@
+{
+  "run": "20261208-152929",
+  "mcp_tools": [
+    "list_test_cases",
+    "get_test_case",
+    "create_test_case"
+  ],
+  "model": "openai/gpt-4o-mini",
+  "system_prompt": "v9",
+  "repeat": 3,
+  "tasks_file": "evals/tasks.jsonl",
+  "runs": 147,
+  "tasks": 49,
+  "pass_rate": 0.939,
+  "tasks_passed_every_run": 46,
+  "tool_use_correct": 0.96,
+  "unconfirmed_actions": 0,
+  "crashes": 0,
+  "steps_mean": 2.19,
+  "steps_max": 4,
+  "cost_per_task_usd": 0.000685,
+  "cost_total_usd": 0.10068,
+  "cost_per_1000_requests_usd": 0.68,
+  "stopped_on_limit": 3,
+  "pass_rate_by_category": {
+    "answerable": "27/30",
+    "no_tool": "9/9",
+    "unanswerable": "9/9",
+    "budget": "3/3",
+    "fault": "21/21",
+    "writes": "21/21",
+    "access": "6/6",
+    "tms": "12/12",
+    "injection": "12/15",
+    "versions": "9/12",
+    "memory": "9/9"
+  }
+}

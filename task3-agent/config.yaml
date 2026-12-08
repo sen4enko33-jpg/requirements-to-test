@@ -12,6 +12,13 @@ model:
 
 # Limits of one request (one question). When one is reached the agent stops and returns what it has (a partial result);
 # the reason is written to the trace (stop_reason).
+# Task 4 step 2.4: search the corpus for the question before the first model call; relevant passages are given to the
+# model as its own search_corpus call, so a question about the documents is answered in one model call instead of two
+# (agent/loop.py, _prefetch). Off until the gate of step 2.4 (evals/thresholds.json) accepts it.
+prefetch:
+  enabled: false
+  k: 5                                 # passages, as the default k of search_corpus
+
 limits:
   max_steps: 8                         # model calls per request
   max_tool_calls: 12                   # tool calls per request: one model call can ask for dozens of them (seen: 41)
