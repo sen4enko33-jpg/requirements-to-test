@@ -2,6 +2,8 @@
 
   POST /v1/ask         {"question": "..."} -> the answer as JSON (AskResponse)
   POST /v1/ask/stream  the same question -> Server-Sent Events while the agent works, `done` = AskResponse (api/sse.py)
+  POST /v1/jobs        {"questions": [...]} -> 202 + job_id; answered in the background (api/jobs.py)
+  GET  /v1/jobs/{id}   the state of a job and its answers
   GET  /health         is the server ready (no key needed)
 
 Every /v1 request needs the header X-API-Key (settings: API_KEYS) and is counted against the limits of its key
@@ -17,13 +19,14 @@ import logging
 from contextlib import asynccontextmanager
 from typing import Awaitable, Callable
 
-from fastapi import Depends, FastAPI, Header, Request, Response
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, Path, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from .jobs import run_job
 from .limits import LimitExceeded, LimitsUnavailable
 from .runtime import Runtime, answer, build_runtime
-from .schemas import AskRequest, AskResponse, ErrorResponse
+from .schemas import AskRequest, AskResponse, ErrorResponse, JobAccepted, JobRequest, JobStatus
 from .settings import Settings
 from .sse import event_stream
 
@@ -31,6 +34,10 @@ log = logging.getLogger("api")
 
 
 class Unauthorized(Exception):
+    pass
+
+
+class NotFound(Exception):
     pass
 
 
@@ -45,6 +52,7 @@ def create_app(settings: Settings | None = None,
             raise RuntimeError("API_KEYS is empty: no client could call the API (see .env.example)")
         app.state.settings = s
         app.state.runtime = await build(s)
+        await app.state.runtime.jobs.recover()        # jobs cut by the last stop -> interrupted (api/jobs.py)
         try:
             yield
         finally:
@@ -74,6 +82,10 @@ def create_app(settings: Settings | None = None,
         return JSONResponse(status_code=503, content={"error": "limits_unavailable",
                                                       "detail": "the limits of API keys cannot be checked now; try later"},
                             headers={"Retry-After": "30"})
+
+    @app.exception_handler(NotFound)
+    async def _not_found(request: Request, exc: NotFound):
+        return JSONResponse(status_code=404, content={"error": "not_found", "detail": str(exc)})
 
     @app.exception_handler(Exception)
     async def _crash(request: Request, exc: Exception):
@@ -116,6 +128,41 @@ def create_app(settings: Settings | None = None,
         return StreamingResponse(event_stream(run), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no",
                                           **_rate_headers(request, reservation)})
+
+    @app.post("/v1/jobs", status_code=202, response_model=JobAccepted,
+              responses={429: {"model": ErrorResponse}, 503: {"model": ErrorResponse}})
+    async def create_job(body: JobRequest, request: Request, response: Response, background: BackgroundTasks,
+                         client_id: str = Depends(rate_limited), rt: Runtime = Depends(get_runtime),
+                         model=Depends(get_model)) -> JobAccepted:
+        """Up to 20 questions answered one after another in the background. 202 at once with the job id; the answers are
+        read with GET /v1/jobs/{job_id}. A job of n questions counts as n requests and reserves the budget of n."""
+        n = len(body.questions)
+        if n > 1:                                   # rate_limited counted one already
+            request.state.rate = await rt.limiter.hit(client_id, n - 1)
+        reservation = await rt.limiter.reserve(client_id, n)
+        job = await rt.jobs.create(client_id, body.questions)
+
+        async def ask(question: str) -> AskResponse:
+            return await answer(rt, model, question, client_id)
+
+        async def settle(cost_usd: float) -> None:
+            await rt.limiter.settle(reservation, cost_usd)
+
+        background.add_task(run_job, rt.jobs, job, ask, settle)
+        url = f"/v1/jobs/{job['job_id']}"
+        response.headers.update({"Location": url, **_rate_headers(request, reservation)})
+        return JobAccepted(job_id=job["job_id"], status=job["status"], status_url=url)
+
+    @app.get("/v1/jobs/{job_id}", response_model=JobStatus,
+             responses={404: {"model": ErrorResponse}, 503: {"model": ErrorResponse}})
+    async def get_job(job_id: str = Path(pattern=r"^[0-9a-f]{32}$"), client_id: str = Depends(require_client),
+                      rt: Runtime = Depends(get_runtime)) -> JobStatus:
+        """The state of a job of this API key. A job of another key is 404, like an unknown one. Reading the state is not
+        counted against the rate: a client polls it."""
+        job = await rt.jobs.get(job_id)
+        if job is None or job.get("client_id") != client_id:
+            raise NotFound("no such job for this API key (jobs are kept 7 days)")
+        return JobStatus(**{k: v for k, v in job.items() if k != "client_id"})
 
     return app
 

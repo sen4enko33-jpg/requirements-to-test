@@ -18,6 +18,7 @@ from typing import Any
 import yaml
 
 from .cache import AnswerCache, cache_key, cacheable, may_use_cache, sha
+from .jobs import JobStore
 from .limits import Limiter
 from .schemas import AskResponse, ToolCallInfo, Usage
 from .settings import Settings, import_task3
@@ -58,6 +59,7 @@ class Runtime:
     mcp: Any = None                       # McpConnection, or None when the server did not start
     cache: AnswerCache = field(default_factory=lambda: AnswerCache(None))
     limiter: Limiter = field(default_factory=lambda: Limiter(None))   # no Redis: limited requests get 503
+    jobs: JobStore = field(default_factory=lambda: JobStore(None))    # background jobs (api/jobs.py); no Redis: 503
     closers: list = field(default_factory=list)
 
     @property
@@ -116,6 +118,7 @@ async def build_runtime(settings: Settings) -> Runtime:
                  settings.trace_dir, model=make_model(cfg, settings.model_key, client=client), tms=tms, mcp=mcp,
                  cache=AnswerCache(redis, settings.cache_ttl_s))
     rt.limiter = Limiter(redis, settings.rate_per_minute, settings.daily_budget_usd, rt.limits.max_cost_usd)
+    rt.jobs = JobStore(redis)
     await asyncio.to_thread(lambda: rt.corpus_version)                # hash the passages once, before the first request
     rt.closers = [client.close, tms.close] + ([lambda: asyncio.to_thread(mcp.close)] if mcp else []) + (
         [redis.aclose] if redis is not None else [])

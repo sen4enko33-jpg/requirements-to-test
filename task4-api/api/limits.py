@@ -1,6 +1,6 @@
 """Limits of one API key, kept in Redis (task 4, step 1.5): requests per minute and money per day.
 
-Rate: a fixed window of one minute per client (rl:<client>:<minute>). INCR and EXPIRE go in ONE transaction
+Rate: a fixed window of one minute per client (rl:<client>:<minute>). INCRBY and EXPIRE go in ONE transaction
 (MULTI/EXEC): a counter that was incremented always gets its expiry, even if the server dies between the two commands,
 so a key can never stay without a TTL and block its client forever. Over the limit -> 429 with Retry-After (seconds to
 the next window). Every request with a valid key counts, a cache hit and a rejected body (422) too: a client that loops
@@ -68,8 +68,9 @@ class Limiter:
         if self.redis is None:
             raise LimitsUnavailable("Redis is not connected")
 
-    async def hit(self, client_id: str) -> RateInfo:
-        """Count one request of the client in the current minute -> what is left, or LimitExceeded."""
+    async def hit(self, client_id: str, n: int = 1) -> RateInfo:
+        """Count n requests of the client in the current minute (a job of n questions counts n) -> what is left, or
+        LimitExceeded."""
         self._need_redis()
         now = self.clock()
         window = int(now // WINDOW_S)
@@ -77,7 +78,7 @@ class Limiter:
         reset = math.ceil((window + 1) * WINDOW_S - now)
         try:
             async with self.redis.pipeline(transaction=True) as p:        # MULTI ... EXEC
-                p.incr(key)
+                p.incrby(key, n)
                 p.expire(key, WINDOW_S + 5)
                 count, _ = await p.execute()
         except Exception as e:                                             # noqa: BLE001
@@ -85,31 +86,32 @@ class Limiter:
             raise LimitsUnavailable(str(e)) from e
         if count > self.per_minute:
             raise LimitExceeded("rate_limited", f"more than {self.per_minute} requests per minute for this API key", reset)
-        return RateInfo(self.per_minute, self.per_minute - count, reset)
+        return RateInfo(self.per_minute, max(0, self.per_minute - count), reset)
 
-    async def reserve(self, client_id: str) -> Reservation:
-        """Reserve the most one request may cost from today's budget -> the reservation, or LimitExceeded."""
+    async def reserve(self, client_id: str, n: int = 1) -> Reservation:
+        """Reserve the most n requests may cost from today's budget -> the reservation, or LimitExceeded."""
         self._need_redis()
+        amount = self.reserve_usd * n
         day, to_midnight = self._day()
         key = f"budget:{client_id}:{day}"
         try:
             async with self.redis.pipeline(transaction=True) as p:
-                p.incrbyfloat(key, self.reserve_usd)
+                p.incrbyfloat(key, amount)
                 p.expire(key, 2 * DAY_S)                                   # yesterday's counter goes by itself
                 spent, _ = await p.execute()
             spent = float(spent)
             if spent > self.daily_usd + 1e-12:
-                await self.redis.incrbyfloat(key, -self.reserve_usd)      # give the reservation back
+                await self.redis.incrbyfloat(key, -amount)      # give the reservation back
                 raise LimitExceeded("budget_exceeded",
                                     f"the daily budget of ${self.daily_usd:.2f} for this API key is used up "
-                                    f"(${spent - self.reserve_usd:.4f} spent, a request may cost up to ${self.reserve_usd:.2f})",
+                                    f"(${spent - amount:.4f} spent, this request may cost up to ${amount:.2f})",
                                     to_midnight)
         except LimitExceeded:
             raise
         except Exception as e:                                             # noqa: BLE001
             log.warning("budget: Redis failed: %s: %s", type(e).__name__, e)
             raise LimitsUnavailable(str(e)) from e
-        return Reservation(key, self.reserve_usd, spent)
+        return Reservation(key, amount, spent)
 
     async def settle(self, r: Reservation, cost_usd: float) -> None:
         """Replace the reservation with the real cost. A failure here is logged: the reservation (more than the real cost)

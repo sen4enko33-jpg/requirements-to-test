@@ -80,7 +80,7 @@ window = int(NOON // 60)
 check("rate: the counter has a TTL (it can never block a key forever)", 0 < sync.ttl(f"rl:qa-team:{window}") <= 65)
 
 
-# --- INCR and EXPIRE in one MULTI/EXEC transaction
+# --- INCRBY and EXPIRE in one MULTI/EXEC transaction
 class Spy:
     def __init__(self):
         self.pipelines = []
@@ -99,8 +99,8 @@ class Spy:
             async def __aexit__(self, *a):
                 return False
 
-            def incr(self, k):
-                self.cmds.append("INCR")
+            def incrby(self, k, n):
+                self.cmds.append(f"INCRBY {n}")
 
             def incrbyfloat(self, k, v):
                 self.cmds.append("INCRBYFLOAT")
@@ -114,7 +114,9 @@ class Spy:
 
 spy = Spy()
 asyncio.run(Limiter(spy).hit("a"))
-check("rate: INCR and EXPIRE are sent in one transaction", spy.pipelines == [(True, ["INCR", "EXPIRE"])])
+asyncio.run(Limiter(spy).hit("a", 5))
+check("rate: INCRBY and EXPIRE are sent in one transaction (a job of 5 questions counts 5)",
+      spy.pipelines == [(True, ["INCRBY 1", "EXPIRE"]), (True, ["INCRBY 5", "EXPIRE"])])
 
 # --- the daily budget
 server, clock, m = fakeredis.FakeServer(), Clock(NOON), Model(cost=0.0003)

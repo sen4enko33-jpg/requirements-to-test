@@ -5,10 +5,11 @@ API imports the agent as it is and wraps it.
 
 ```
 client -> POST /v1/ask (X-API-Key) -> rate limit + daily budget (Redis) -> cache (Redis) -> agent of task 3 -> JSON / SSE
+client -> POST /v1/jobs -> 202 job_id ... background: the same path per question ... GET /v1/jobs/{id} (state in Redis)
 ```
 
-Status: step 1.5 of the case (FastAPI endpoints, schemas, API keys, SSE stream, cache, rate limit and daily budget in
-Redis). Background jobs and deployment come in the next sub-steps. **Redis is required**: without it every `/v1`
+Status: step 1.6 of the case (FastAPI endpoints, schemas, API keys, SSE stream, cache, rate limit and daily budget in
+Redis, background jobs). Docker and CI come in the next sub-step. **Redis is required**: without it every `/v1`
 request gets 503 (the limits cannot be checked).
 
 ## Run
@@ -37,6 +38,8 @@ The OpenAPI schema is at `/docs` and `/openapi.json`.
 | GET | `/health` | the server is up: model, system prompt version, whether the TMS MCP server is connected (no key) |
 | POST | `/v1/ask` | `{"question": "..."}` -> `AskResponse`: answer, `complete`, `stop_reason`, usage (steps, tokens, cost), tool calls, `run_id` of the trace |
 | POST | `/v1/ask/stream` | the same question -> Server-Sent Events while the agent works (below) |
+| POST | `/v1/jobs` | `{"questions": [...]}` (1-20) -> **202** `{"job_id", "status", "status_url"}` + `Location`; answered in the background |
+| GET | `/v1/jobs/{job_id}` | `JobStatus`: `queued` / `running` / `done` / `interrupted`, progress, an `AskResponse` per question |
 
 ### The stream (`/v1/ask/stream`)
 
@@ -69,6 +72,7 @@ Errors are JSON with `error` and `detail`:
 | status | when |
 |---|---|
 | 401 `unauthorized` | no `X-API-Key` or an unknown key |
+| 404 `not_found` | a job that does not exist, expired (7 days) or belongs to another key |
 | 422 `validation_error` | the body does not match the schema: no/blank/too long (>2000) question, an unknown field, not JSON. Never 500 |
 | 500 `internal_error` | an unexpected error; the client gets no details, the server log has the traceback |
 
@@ -113,7 +117,7 @@ extra answer; a lock would make the second request wait for the first.
 
 | limit | how | over it |
 |---|---|---|
-| requests per minute (`RATE_LIMIT_PER_MINUTE`, default 20) | a fixed one-minute window per key: `INCR` and `EXPIRE` of `rl:<client>:<minute>` in **one** `MULTI/EXEC` transaction, so a counter always gets its expiry | 429 `rate_limited`, `Retry-After` = seconds to the next minute |
+| requests per minute (`RATE_LIMIT_PER_MINUTE`, default 20) | a fixed one-minute window per key: `INCRBY` and `EXPIRE` of `rl:<client>:<minute>` in **one** `MULTI/EXEC` transaction, so a counter always gets its expiry | 429 `rate_limited`, `Retry-After` = seconds to the next minute |
 | USD per UTC day (`DAILY_BUDGET_USD`, default 1.0) | before the agent runs, the most one request may cost (`limits.max_cost_usd` of task 3, $0.02) is reserved with one `INCRBYFLOAT` of `budget:<client>:<date>`; after it the reservation is replaced by the real cost | 429 `budget_exceeded`, `Retry-After` = seconds to midnight UTC |
 
 Every answer carries `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset` and `X-Budget-Remaining-USD`.
@@ -131,6 +135,45 @@ Every answer carries `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-
   `"limits": false`.
 - The limits are per key and the same for all keys (one setting each); the per-request limits of task 3 (steps, tokens,
   $0.02, 120 s) still stop a single request.
+
+## Background jobs
+
+```bash
+curl -s -X POST localhost:8040/v1/jobs -H "X-API-Key: $KEY" -H 'Content-Type: application/json' \
+     -d '{"questions": ["How many days a week can employees work remotely?", "Who approves remote work?"]}'
+# 202 {"job_id": "3f...", "status": "queued", "status_url": "/v1/jobs/3f..."}
+curl -s localhost:8040/v1/jobs/3f... -H "X-API-Key: $KEY"
+```
+
+- The questions are answered one after another by the same path as `/v1/ask` (cache, trace per question). A question
+  that fails is an `error` item (no details) and the job goes on; the job ends `done`.
+- **Limits**: a job of n questions counts as n requests against the rate and reserves the budget of n requests at
+  once; over either -> 429 and no job is made. At the end the reservation is replaced by the real cost. Reading the
+  state (`GET`) is not counted: clients poll it.
+- **State** is one JSON value in Redis (`job:<id>`, TTL 7 days), written after every question. Only the key that made a
+  job can read it; for any other key it is 404, the same as an unknown id. Ids are random (uuid4).
+
+**What a restart does.** The work runs in FastAPI `BackgroundTasks`, i.e. in the memory of the API process; only the
+state is in Redis. A job is **not resumed** after a restart:
+
+| what stops the server | the job |
+|---|---|
+| graceful stop (`SIGTERM`, `docker compose stop`) | uvicorn first waits for running background tasks (up to `--timeout-graceful-shutdown`); a job cut there is saved as `interrupted` at once |
+| crash, `kill -9`, the container killed | the job stays `running` in Redis; at the next start the server marks every `queued`/`running` job `interrupted` (the log says how many) |
+
+An interrupted job keeps the answers given before the stop, and `error` says it was not resumed: the client submits the
+unanswered questions again. Its budget reservation is not given back (the real cost is not known; counting too much is
+the safe error).
+
+**Why `BackgroundTasks` and not a queue with a worker** (arq, RQ, Celery):
+
+- one process to run and watch, no second service; the job only calls the same agent as `/v1/ask`;
+- a queue would survive a restart and could resume or retry jobs, but resuming is only safe when every step can be
+  repeated: asking a question again is (a cache hit, or one more model call), a change in the TMS would not be (step 3
+  makes changes possible through the API), so a worker would also need idempotent changes;
+- jobs here are at most 20 questions, a minute or two: losing an interrupted one and saying so honestly is cheaper than
+  a worker. With longer jobs, many of them, or several API instances behind a balancer (where the process that took the
+  job may not be the one that is up), a queue with a worker would be the right choice.
 
 ## How it works
 
