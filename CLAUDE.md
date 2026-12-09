@@ -1,8 +1,8 @@
 # Інструкції для coding-агента (Claude Code)
 
-Репозиторій курсового проєкту AI Engineering: три частини, кожна - окреме ДЗ. `task1-extraction/` (ДЗ 1) і
-`task2-rag/` (ДЗ 2) здано; `task3-agent/` (ДЗ 3) - агент над корпусом ДЗ 2 з власним MCP-сервером. Опис кожної
-частини - у її README, результати - у її REPORT.md.
+Репозиторій курсового проєкту AI Engineering: чотири частини, кожна - окреме ДЗ. `task1-extraction/` (ДЗ 1),
+`task2-rag/` (ДЗ 2) і `task3-agent/` (ДЗ 3, агент над корпусом ДЗ 2 з власним MCP-сервером) здано; `task4-api/`
+(ДЗ 4) - агент ДЗ 3 як захищений HTTP API. Опис кожної частини - у її README, результати - у її REPORT.md.
 
 ## Як працюємо
 - Спілкування з користувачем **українською**, простими словами. Код, коментарі, повідомлення комітів і README - англійською;
@@ -46,6 +46,26 @@
   (створення тест-кейсу).
 - Кожна зміна поведінки - з тестом без моделі в `tests/`.
 
+## ДЗ 4 (`task4-api/`)
+API імпортує агента ДЗ 3 як є (окремої копії немає) і працює з тим самим venv `task3-agent/.venv`.
+
+    cd task4-api && ../task3-agent/.venv/bin/pip install -r requirements-dev.txt
+    for t in tests/test_*.py; do ../task3-agent/.venv/bin/python $t | tail -1; done   # тести без моделі й мережі
+    docker compose up --build                            # з кореня: API + Redis (потрібні OPENROUTER_API_KEY, API_KEYS у .env)
+    docker compose --profile monitoring up -d --build    # + Prometheus, Alertmanager, alert-sink
+    MODEL_FAULTS=primary:503 docker compose up -d api    # імітація збою моделі (failover); без змінної - норма
+    ../task3-agent/.venv/bin/python -m bench.run --repeat 3 ...   # бенчмарк на моделі, ~$0.05, лише з дозволу
+
+Правила коду ДЗ 4:
+- Тести підміняють модель через `app.dependency_overrides`, Redis - `fakeredis`; мережі в тестах немає.
+- Безпека - у коді API: маскування PII до моделі, trace, логів і Redis; зміни в TMS - лише після `approve` людиною;
+  ліміти на ключ; без Redis - 503, а не робота без лімітів.
+- Мітки метрик - без ключів, питань, відповідей і персональних даних.
+- Заголовки README `#tracing-step-41`, `#metrics-step-42`, `#alerts-step-43`, `#architecture-step-52`,
+  `#threat-model-step-34` використовують REPORT.md і `runbook` алертів: не перейменовувати.
+- Після зміни `monitoring/alerts.yml` - оновити `monitoring/alerts.test.yml` (`promtool test rules` у CI).
+
 ## Ніколи не комітити
 `.env` (ключ `OPENROUTER_API_KEY` - лише там, не в коді і не в чаті), `.venv/`, `.claude/settings.local.json`,
-`task3-agent/data/` (TMS, пам'ять, feedback), `task3-agent/traces/`, індекс `task2-rag/rag/data/chroma/`.
+`task3-agent/data/` (TMS, пам'ять, feedback), `task3-agent/traces/`, індекс `task2-rag/rag/data/chroma/`,
+trace бенчмарку, `server.log`, `.claude/launch.json`.
