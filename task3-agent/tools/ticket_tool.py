@@ -30,6 +30,17 @@ NOT_REQUESTED = ("the user's message does not ask for a test case, so none is cr
                  "Answer the user's question and do not call create_test_ticket again in this request.")
 
 
+# A test case traces to a requirement of a specification or policy, not to notes about it (task 4, step 3.3). With the
+# real model, "create a test case for the E-Store requirement on shipping methods" was filed against the QA wiki page
+# wiki_estore_shipping_qa#0000 (the page with the injected instruction), not against 2007_e_store#0012, the requirement
+# itself: search returned the wiki page first. The person could see it in the preview, but a test case must not depend
+# on the person noticing. Documents of these roles (corpus manifest) are not requirements.
+NOT_REQUIREMENT_ROLES = {"extra_wiki_page"}
+NOT_A_REQUIREMENT = ("{ref} is a passage of {title!r}, an internal wiki page: notes about the requirements, not a "
+                     "requirement. A test case must refer to the requirement in the specification or policy itself. "
+                     "Search for it (search_corpus with the subject of the requirement) and use a ref of that document.")
+
+
 def asks_for_test_case(request: str | None) -> bool:
     return bool(request and ASKS_FOR_TEST_CASE.search(request))
 
@@ -67,6 +78,10 @@ def make_ticket_tool(tms: Tms, corpus: Corpus, session: Session) -> Tool:
             raise ToolRefused("not_requested", NOT_REQUESTED)
         if a.requirement_ref not in corpus.chunks:
             raise ToolInputError(f"unknown requirement_ref {a.requirement_ref!r}; find the requirement with search_corpus")
+        doc = corpus.documents.get(corpus.chunks[a.requirement_ref]["doc_id"]) or {}
+        if doc.get("role") in NOT_REQUIREMENT_ROLES:
+            raise ToolRefused("not_a_requirement", NOT_A_REQUIREMENT.format(ref=a.requirement_ref,
+                                                                            title=doc.get("title") or doc.get("doc_id")))
         if a.requirement_ref not in session.seen_refs:
             raise ToolInputError(f"requirement_ref {a.requirement_ref!r} was not returned by search_corpus or get_passage in "
                                  "this conversation; search for the requirement first and use a ref from the results")

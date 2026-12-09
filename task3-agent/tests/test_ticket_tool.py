@@ -196,5 +196,52 @@ r, tms, _ = ticket_run("Create a test case for the remote days limit", False, mo
 check("receipt: declined -> nothing ran, no receipt", r.answer == "Nothing was created." and tms.count() == 0)
 check("receipt(): nothing ran -> empty", receipt([], "anything") == "")
 
+# --- a wiki page is not a requirement (task 4, step 3.3: the real model filed the E-Store test case against the QA wiki)
+WIKI, SPEC = "wiki_estore_shipping_qa#0000", "2007_e_store#0012"
+ESTORE = {"title": "Shipping options are shown", "steps": ["Open the payment page", "Look at the shipping options"],
+          "expected": "The shipping options of the shipping department are displayed."}
+reg, session, tms = setup()
+session.saw([WIKI, SPEC])
+out = call(reg, "create_test_ticket", {**ESTORE, "requirement_ref": WIKI})
+check("wiki page as requirement: refused (not_a_requirement), nothing written, the model is told to find the spec",
+      not out.ok and out.error_kind == "not_a_requirement" and out.attempts == 0 and tms.count() == 0
+      and "internal wiki page" in out.content and "search_corpus" in out.content)
+out = call(reg, "create_test_ticket", {**ESTORE, "requirement_ref": SPEC})
+check("the requirement of the specification itself: created", out.ok and json.loads(out.content)["requirement_ref"] == SPEC)
+
+
+class WikiThenSpec:
+    name = "scripted"
+
+    def __init__(self):
+        self.seen = []
+        self.script = [
+            ChatResult(None, tool_calls=[ToolCall("s1", "search_corpus", '{"query": "E-Store shipping"}')]),
+            ChatResult(None, tool_calls=[ToolCall("c1", "create_test_ticket", json.dumps({**ESTORE, "requirement_ref": WIKI}))]),
+            ChatResult(None, tool_calls=[ToolCall("s2", "search_corpus", '{"query": "E-Store shipping methods requirement"}')]),
+            ChatResult(None, tool_calls=[ToolCall("c2", "create_test_ticket", json.dumps({**ESTORE, "requirement_ref": SPEC}))]),
+            ChatResult("Created.")]
+
+    def chat(self, messages, tools, timeout_s=None):
+        self.seen.append(json.dumps(messages, ensure_ascii=False))
+        return self.script.pop(0)
+
+
+class TwoHits:
+    def search(self, query, k, mode, filters):
+        return [{**corpus.chunks[WIKI], "score": 6.0}, {**corpus.chunks[SPEC], "score": 5.0}]
+
+
+saved, corpus._retriever = corpus._retriever, TwoHits()
+reg, session, tms = setup()
+session.request = "Create a test case for the E-Store requirement on shipping methods"
+conf = ScriptedConfirmer(then=True)
+r = run_agent(session.request, WikiThenSpec(), reg, Limits(max_steps=6, request_timeout_s=30, tool_timeout_s=5), "sys",
+              Trace(), confirm=conf)
+check("agent: the wiki ref is refused before the person is asked; the person approves only the spec ref",
+      conf.asked == [{"tool": "create_test_ticket", "args": {**ESTORE, "requirement_ref": SPEC}}]
+      and [c["requirement_ref"] for c in tms.all()] == [SPEC])
+corpus._retriever = saved
+
 print(f"\n{'FAILED: ' + str(len(FAILED)) if FAILED else 'all checks passed'}")
 sys.exit(1 if FAILED else 0)
