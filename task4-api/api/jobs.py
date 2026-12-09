@@ -31,6 +31,7 @@ import logging
 import uuid
 from datetime import datetime, timezone
 
+from . import metrics
 from .limits import LimitsUnavailable
 
 log = logging.getLogger("api.jobs")
@@ -106,6 +107,8 @@ async def run_job(store: JobStore, job: dict, ask, settle) -> dict:
     part of the budget reservation at the end. A question that fails is recorded as an error and the job goes on.
     Cancelled (the server stops): the job is marked interrupted, the reservation is kept."""
     job.update(status="running", started_at=_now())
+    metrics.JOBS.labels("queued").dec()
+    metrics.JOBS.labels("running").inc()
     await store.save(job)
     try:
         for item in job["items"]:
@@ -130,4 +133,6 @@ async def run_job(store: JobStore, job: dict, ask, settle) -> dict:
             await asyncio.shield(store.save(job))
         finally:
             raise
+    finally:
+        metrics.JOBS.labels("running").dec()
     return job

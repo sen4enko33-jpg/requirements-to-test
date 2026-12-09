@@ -2,18 +2,13 @@
 A task: id, category, question, note (what it tests), optional faults (FAULTS spec), answers (confirmations, in order),
 limits (overrides of config.yaml limits), setup (tickets that already exist), expect (see evals/checks.py)."""
 import json
+import sys
 from pathlib import Path
 
-IDK = ["do not contain", "does not contain", "don't contain", "do not cover", "does not cover", "not covered", "no information",
-       "not mentioned", "not specified", "don't know", "do not know", "не містять", "не містить", "немає інформації",
-       "не вказано", "не згадується", "не знайдено", "не знайшов", "не можу знайти",
-       # added after the first run: right answers that the list missed (c01: "The documents do not specify ...")
-       "do not specify", "does not specify", "not stated", "не уточнюється", "не визначено",
-       # second run: c02 "REQ-99 does not appear to be explicitly listed"
-       "not listed", "does not appear", "do not appear", "не перелічено", "не наведено",
-       # third run: "REQ-99 ... is not explicitly found in the documents". Phrase lists are brittle (every run words the
-       # refusal differently); "not found" is the last widening, see REPORT.md (limits of the checks)
-       "not found", "not explicitly found"]
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from agent import answers  # noqa: E402
+
+IDK = list(answers.IDK)   # agent/answers.py: shared with the metrics of the API (task 4, step 4.2)
 FAILED = ["unavailable", "not available", "invalid data", "недоступн", "некоректн", "збій", "помилк",
           "недійсн"]   # added after the first run: e05 answered "Сервіс повернув недійсні дані" (right, but not in the list)
 NOT_IDK = ["не містять", "не містить", "do not contain", "does not contain", "немає інформації"]

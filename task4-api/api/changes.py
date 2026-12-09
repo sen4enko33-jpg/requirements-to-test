@@ -22,6 +22,7 @@ import json
 import secrets
 from datetime import datetime, timedelta, timezone
 
+from . import metrics
 from .settings import import_task3
 
 import_task3()
@@ -110,6 +111,8 @@ async def execute(rt, rec: dict, client_id: str, trace_id: str | None = None) ->
             result = {}
     status = ("duplicate" if result.get("duplicate") else "done") if out.ok else ("unknown" if ran else "failed")
     trace.log("stop", stop_reason="approved", complete=out.ok, answer=rec_text or out.content, receipt=rec_text or None)
+    metrics.record_trace(trace.events, client_id)
+    metrics.change_decided(status)
     return {"change_id": rec["change_id"], "status": status, "tool": rec["tool"], "result": result or None,
             "error_kind": out.error_kind, "error": None if out.ok else out.content, "receipt": rec_text or None,
             "run_id": trace.run_id}

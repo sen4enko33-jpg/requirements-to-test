@@ -10,6 +10,7 @@
   RATE_LIMIT_PER_MINUTE  requests per minute per API key (default 20)
   DAILY_BUDGET_USD  money per API key per UTC day (default 1.0)
   CHANGE_TTL_S      how long a proposed change waits for the person's approval (default 900 = 15 min)
+  METRICS_PORT      the port of the Prometheus metrics (default 9100, not published by compose); 0 = off
 """
 from __future__ import annotations
 
@@ -65,6 +66,7 @@ class Settings:
     rate_per_minute: int = 20
     daily_budget_usd: float = 1.0
     change_ttl_s: int = 900
+    metrics_port: int = 0                   # off unless set (from_env: 9100): the tests make many apps
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -77,4 +79,5 @@ class Settings:
                    cache_ttl_s=int(os.environ.get("CACHE_TTL_S", 86400)),
                    rate_per_minute=int(os.environ.get("RATE_LIMIT_PER_MINUTE", 20)),
                    daily_budget_usd=float(os.environ.get("DAILY_BUDGET_USD", 1.0)),
-                   change_ttl_s=int(os.environ.get("CHANGE_TTL_S", 900)))
+                   change_ttl_s=int(os.environ.get("CHANGE_TTL_S", 900)),
+                   metrics_port=int(os.environ.get("METRICS_PORT", 9100)))

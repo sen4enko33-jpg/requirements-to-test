@@ -22,7 +22,7 @@ from .cache import AnswerCache, cache_key, cacheable, may_use_cache, sha
 from .changes import ApiConfirmer, ChangeStore, public
 from .jobs import JobStore
 from .limits import Limiter
-from . import logs
+from . import logs, metrics
 from .schemas import AskResponse, PendingChange, ToolCallInfo, Usage
 from .settings import Settings, import_task3
 
@@ -177,6 +177,7 @@ async def answer(rt: Runtime, model, question: str, client_id: str, on_event=Non
     try:
         return await _answer(rt, model, question, client_id, on_event, trace, found, guard_s, job_id)
     finally:
+        metrics.record_trace(trace.events, client_id)      # step 4.2: the metrics come from the trace
         logs.trace_id.reset(token)
 
 

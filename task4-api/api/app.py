@@ -28,7 +28,7 @@ from fastapi import BackgroundTasks, Depends, FastAPI, Header, Path, Request, Re
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from . import changes, logs
+from . import changes, logs, metrics
 from .jobs import run_job
 from .limits import LimitExceeded, LimitsUnavailable
 from .runtime import Runtime, answer, build_runtime
@@ -66,9 +66,13 @@ def create_app(settings: Settings | None = None,
         app.state.settings = s
         app.state.runtime = await build(s)
         await app.state.runtime.jobs.recover()        # jobs cut by the last stop -> interrupted (api/jobs.py)
+        metrics.BUDGET_DAILY.set(s.daily_budget_usd)
+        served = metrics.serve(s.metrics_port) if s.metrics_port else None   # step 4.2: its own internal port
         try:
             yield
         finally:
+            if served:
+                served[0].shutdown()
             await app.state.runtime.close()
 
     app = FastAPI(title="Requirements agent API", version="1.0", lifespan=lifespan,
@@ -82,14 +86,20 @@ def create_app(settings: Settings | None = None,
         request.state.trace_id = tid
         token = logs.trace_id.set(tid)
         start, status = time.perf_counter(), 500
+        metrics.IN_FLIGHT.inc()
         try:
             response = await call_next(request)
             status = response.status_code
             response.headers["X-Trace-Id"] = tid
             return response
         finally:
+            took = time.perf_counter() - start            # a stream: the time to its headers, its answer is in the trace
+            route = metrics.route_of(request)
+            metrics.IN_FLIGHT.dec()
+            metrics.HTTP_REQUESTS.labels(route, request.method, str(status)).inc()
+            metrics.HTTP_LATENCY.labels(route).observe(took)
             if request.url.path != "/health":            # the health check of compose every 10 s is noise
-                log.info("%s %s %d %.3fs", request.method, request.url.path, status, time.perf_counter() - start)
+                log.info("%s %s %d %.3fs", request.method, request.url.path, status, took)
             logs.trace_id.reset(token)
 
     @app.exception_handler(RequestValidationError)
@@ -104,12 +114,14 @@ def create_app(settings: Settings | None = None,
 
     @app.exception_handler(LimitExceeded)
     async def _limited(request: Request, exc: LimitExceeded):
+        metrics.LIMITED.labels(exc.kind).inc()
         return JSONResponse(status_code=429, content={"error": exc.kind, "detail": exc.detail,
                                                       "retry_after_s": exc.retry_after_s},
                             headers={"Retry-After": str(exc.retry_after_s), **_rate_headers(request)})
 
     @app.exception_handler(LimitsUnavailable)
     async def _no_limits(request: Request, exc: LimitsUnavailable):
+        metrics.LIMITED.labels("limits_unavailable").inc()
         return JSONResponse(status_code=503, content={"error": "limits_unavailable",
                                                       "detail": "the limits of API keys cannot be checked now; try later"},
                             headers={"Retry-After": "30"})
@@ -145,6 +157,7 @@ def create_app(settings: Settings | None = None,
         # a crash keeps the reservation (safe side)
         result = await answer(rt, model, body.question, client_id, trace_id=request.state.trace_id)
         await rt.limiter.settle(reservation, result.usage.cost_usd)
+        await metrics.observe_budget(rt.limiter, client_id)
         response.headers.update(_rate_headers(request, reservation, result.usage.cost_usd))
         return result
 
@@ -162,6 +175,7 @@ def create_app(settings: Settings | None = None,
         async def run(on_event) -> dict:
             result = await answer(rt, model, body.question, client_id, on_event=on_event, trace_id=trace_id)
             await rt.limiter.settle(reservation, result.usage.cost_usd)  # cancelled or crashed: the reservation stays
+            await metrics.observe_budget(rt.limiter, client_id)
             return result.model_dump()
 
         return StreamingResponse(event_stream(run), media_type="text/event-stream",
@@ -181,12 +195,15 @@ def create_app(settings: Settings | None = None,
         reservation = await rt.limiter.reserve(client_id, n)
         questions = [(await asyncio.to_thread(logs.pii.mask, q))[0] for q in body.questions]   # Redis gets the masks
         job = await rt.jobs.create(client_id, questions)
+        metrics.JOBS.labels("queued").inc()
+        await metrics.observe_budget(rt.limiter, client_id)      # the reservation of the whole job is spent now
 
         async def ask(question: str) -> AskResponse:
             return await answer(rt, model, question, client_id, job_id=job["job_id"])
 
         async def settle(cost_usd: float) -> None:
             await rt.limiter.settle(reservation, cost_usd)
+            await metrics.observe_budget(rt.limiter, client_id)
 
         background.add_task(run_job, rt.jobs, job, ask, settle)
         url = f"/v1/jobs/{job['job_id']}"
@@ -241,6 +258,7 @@ def create_app(settings: Settings | None = None,
         if rec is None:
             raise NotFound(NO_CHANGE)
         log.info("change %s... rejected by %s", change_id[:8], client_id)
+        metrics.change_decided("rejected")
         return ChangeResult(change_id=change_id, status="rejected", tool=rec["tool"])
 
     return app

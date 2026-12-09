@@ -315,6 +315,41 @@ time by stage of 6.320 s: model 5.614 s (89%), search 0.667 s (11%), tools 0.012
 
 Tests: `tests/test_tracing_api.py`, `task3-agent/tests/test_async.py` (the retried 429) and `task3-agent/tests/test_timing.py`.
 
+## Metrics (step 4.2)
+
+Prometheus metrics of the four golden signals on their own port, `METRICS_PORT` (default 9100). Compose does not
+publish it, like Redis: only what runs in the compose network reads it (Prometheus, step 4.3). The labels are routes,
+kinds, reasons and the `client_id` of a key; never a key, a question, an answer or personal data
+(`tests/test_metrics_api.py` checks it).
+
+| signal | metric | what it shows |
+|---|---|---|
+| latency | `agent_http_request_duration_seconds{route}` | time to the response (a stream: to its headers) |
+| | `agent_model_call_duration_seconds` | one model call, its retries included |
+| | `agent_stage_duration_seconds{stage}` | embed, vector, bm25, rerank, guard |
+| traffic | `agent_http_requests_total{route,method,status}` | requests (the route template, never an id) |
+| | `agent_answers_total{client_id,stop_reason,cached,dont_know}` | answers of the agent |
+| | `agent_tokens_total{kind}`, `agent_cost_usd_total{client_id}`, `agent_tool_calls_total{tool,outcome}` | what they used |
+| errors | `agent_provider_errors_total{kind}` | every failed attempt of a model call: `http_429` of the provider, `http_5xx`, `timeout`, `connection` |
+| | `agent_model_calls_total{outcome}` | calls that failed after their retries |
+| | `agent_guardrail_events_total{kind,action}` | personal data masked, injection blocked / removed, citation removed |
+| | `agent_http_requests_total{status=~"5.."}` | our 500s |
+| | `agent_answers_total{dont_know="true"}` | "the documents do not cover it" with no citation (`task3-agent/agent/answers.py`, the phrase list of the evals) |
+| saturation | `agent_limit_rejections_total{kind}` | our 429 (`rate_limited`, `budget_exceeded`) and 503 (`limits_unavailable`) |
+| | `agent_budget_spent_usd{client_id}` / `agent_budget_daily_usd` | today's spending of a key against its budget |
+| | `agent_jobs{state}`, `agent_http_requests_in_flight` | the queue of background jobs, requests being handled |
+| | `agent_changes_total{outcome}` | changes proposed, approved, rejected |
+
+The agent's metrics are read from its trace (`api/metrics.py`, `record_trace`), so a metric and the traces of the same
+requests cannot disagree. Some queries:
+
+```
+share of "I don't know"      sum(rate(agent_answers_total{dont_know="true"}[1h])) / sum(rate(agent_answers_total{stop_reason="answered"}[1h]))
+429 of the provider          sum(rate(agent_provider_errors_total{kind="http_429"}[5m])) / sum(rate(agent_model_calls_total[5m]))
+p95 of /v1/ask               histogram_quantile(0.95, sum by (le) (rate(agent_http_request_duration_seconds_bucket{route="/v1/ask"}[5m])))
+budget used by a key         agent_budget_spent_usd / scalar(agent_budget_daily_usd)
+```
+
 ## Threat model (step 3.4)
 
 The "lethal trifecta" (Simon Willison): an agent that has **private data**, reads **untrusted content** and can
