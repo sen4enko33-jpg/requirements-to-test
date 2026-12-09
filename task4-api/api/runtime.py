@@ -128,7 +128,7 @@ async def build_runtime(settings: Settings) -> Runtime:
     mcp = await asyncio.to_thread(open_server, cfg, "tms", tms.path)
     redis = await connect_redis(settings.redis_url)
     rt = Runtime(cfg, corpus, load_system_prompt(cfg["system_prompt"]), Limits.from_config(cfg["limits"]),
-                 settings.trace_dir, model=make_model(cfg, settings.model_key, client=client), tms=tms, mcp=mcp,
+                 settings.trace_dir, model=make_model(cfg, settings.model_key, client=client, faults=settings.model_faults), tms=tms, mcp=mcp,
                  cache=AnswerCache(redis, settings.cache_ttl_s))
     rt.limiter = Limiter(redis, settings.rate_per_minute, settings.daily_budget_usd, rt.limits.max_cost_usd)
     rt.jobs = JobStore(redis)
@@ -152,14 +152,23 @@ async def connect_redis(url: str):
     return redis
 
 
-def to_response(result: AgentResult, rt: Runtime, model, **extra) -> AskResponse:
+def answered_by(events: list[dict]) -> tuple[str | None, list[str]]:
+    """-> (the model of the last model call of the trace, the models that failed over in this request) (step 5.1)."""
+    calls = [e for e in events if e.get("event") == "model"]
+    failed = sorted({m for e in calls for m in (e.get("failed_over") or [])})
+    return (calls[-1].get("model") if calls else None), failed
+
+
+def to_response(result: AgentResult, rt: Runtime, model, answered: str | None = None, failed_over=(),
+                **extra) -> AskResponse:
     u = result.usage
     return AskResponse(
         answer=result.answer, complete=result.complete, stop_reason=result.stop_reason,
         usage=Usage(steps=u["steps"], tool_calls=u["tool_calls"], tokens_in=u["tokens_in"], tokens_out=u["tokens_out"],
                     cost_usd=u["cost_usd"], elapsed_s=u["elapsed_s"]),
         tool_calls=[ToolCallInfo(name=c["name"], ok=c["ok"], error_kind=c["error_kind"]) for c in result.tool_calls],
-        run_id=result.run_id, prompt_version=rt.prompt_version, model=getattr(model, "name", "?"),
+        run_id=result.run_id, prompt_version=rt.prompt_version, model=answered or getattr(model, "name", "?"),
+        failed_over=list(failed_over),
         pending_changes=[PendingChange(**public(p)) for p in result.pending], **extra)
 
 
@@ -204,9 +213,12 @@ async def _answer(rt: Runtime, model, question: str, client_id: str, on_event, t
                                          "prompt_version": payload.get("prompt_version"), "cached": True})
             return AskResponse(**payload)
     result, _ = await run_question(rt, model, question, client_id, on_event, trace=trace, session=session, tools=tools)
-    response = to_response(result, rt, model)
+    answered, failed = answered_by(trace.events)
+    response = to_response(result, rt, model, answered, failed)
     if key is not None:
         ok, why = cacheable(result)
+        if ok and failed:        # the key names the main model: an answer of a fallback is not stored under it
+            ok, why = False, f"answered by a fallback model ({answered}), not by {getattr(model, 'name', '?')}"
         stored = ok and await rt.cache.put(key, response.model_dump(exclude={"cached", "cached_run_id"}))
         trace.log("cache", hit=False, key=key[-16:], stored=bool(stored), reason=why or None)
     elif rt.cache.redis is not None:

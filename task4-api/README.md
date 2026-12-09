@@ -11,7 +11,8 @@ client -> POST /v1/jobs -> 202 job_id ... background: the same path per question
 Status: steps 1-4 of the case: the API (FastAPI endpoints, schemas, API keys, SSE stream, cache, rate limit and daily
 budget in Redis, background jobs, Docker + compose, CI), cost and latency (step 2), guardrails (step 3: personal data,
 prompt injection, changes confirmed by a person, [threat model](#threat-model-step-34)), observability (step 4:
-[tracing](#tracing-step-41), [metrics](#metrics-step-42), [alerts](#alerts-step-43)). **Redis is required**: without it every `/v1` request gets 503 (the
+[tracing](#tracing-step-41), [metrics](#metrics-step-42), [alerts](#alerts-step-43)), [failover of the
+model](#failover-of-the-model-step-51) (step 5). **Redis is required**: without it every `/v1` request gets 503 (the
 limits cannot be checked); compose starts it.
 
 ## Run (Docker, one command)
@@ -395,6 +396,53 @@ says what to do.
 ```
 
   1 min 23 s from the stop to the page: up to 15 s to the next scrape, the `for: 1m`, the 10 s `group_wait`.
+
+## Failover of the model (step 5.1)
+
+The provider fails in three ways: it times out, it answers 429 (its rate limit or our credit) or 5xx. The model client
+retries 3 times with backoff; if the main model still does not answer, the same call goes to the fallback model of
+`task3-agent/config.yaml` (`model.fallbacks`): `mistralai/mistral-small-3.2-24b-instruct` behind the same OpenRouter, another
+vendor than the main `openai/gpt-4o-mini` (`task3-agent/agent/failover.py`).
+
+| what fails | what the client gets |
+|---|---|
+| main model: timeout, connection, 429, 5xx | 200, the answer of the fallback; `model` names it, `failed_over` the main one |
+| main model: 400, 401, a truncated or empty answer | no switch: another model would not fix our request (`model_error`) |
+| every model, the question was answered before | 200 from the cache (`cached: true`): the cache is read before any model call |
+| every model, a new question | **503 `model_unavailable`**, `Retry-After: 30`, the `run_id` of the trace; never a 500 |
+| every model, after a change was proposed | 200 with `stop_reason: model_error` and the pending change, which a 503 would hide |
+| every model, a stream or a job | the status is already 200 / 202: the `done` event or the job's answer says `model_error` |
+
+Rules: the fallback gets the time the request has left, not a new timeout (none if under 2 s); a stream that already
+sent text is not switched (the client would read the answer twice); an answer of the fallback is not cached (the key
+names the main model). The evaluations turn the failover off: they measure the main model.
+
+Seen in the trace (`model`, `failed_over` of each model call), the metrics (`agent_model_fallbacks_total{model,outcome}`;
+the failures of the main model in `agent_provider_errors_total`, so `AgentProviderErrorsHigh` still pages while the
+fallback hides the outage from the users).
+
+**The fault flag** (like `FAULTS` of the tools in task 3): `MODEL_FAULTS` raises a provider error where the request
+would be sent, so the retries and the switch run as in a real outage, without one:
+
+```bash
+MODEL_FAULTS=primary:503 docker compose up -d api     # the main model "is down": answers come from the fallback
+MODEL_FAULTS=all:503 docker compose up -d api         # every model "is down": 503 model_unavailable
+docker compose up -d api                              # back to normal
+```
+
+Items: `[primary|fallback|all:]kind[*n]`, kinds `timeout`, `429`, `500`, `502`, `503`, `400`
+(`MODEL_FAULTS=primary:429*1`: the first attempt fails, the retry works). Checks: `task3-agent/tests/test_failover.py`
+(a real OpenAI SDK over a mock HTTP transport), `tests/test_failover_api.py`.
+
+**Checked on the real models** (2026-12-09, `MODEL_FAULTS=primary:503` in Docker): the first fallback,
+`google/gemini-2.5-flash-lite`, failed 3 of 3 questions: after a search result that did not hold the answer
+(the probation period) OpenRouter returned `502 Provider returned an empty response` for it; the switch itself worked,
+and the client got the 503. Replaced by `mistral-small-3.2`, which answered all 3 (with citations where the documents
+have the answer, "not mentioned in the documents" where not), $0.0003-0.0004 per question. A fallback is only as good as
+a check of it on the real conversation of the agent.
+
+**Not covered:** both models go through OpenRouter; if OpenRouter itself is down, only the cache and the 503 help.
+A second gateway (a direct key of another provider) would cover it, at the cost of a second key and its budget.
 
 ## Threat model (step 3.4)
 

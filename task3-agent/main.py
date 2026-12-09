@@ -10,6 +10,7 @@ Test cases: "Create a test case for <requirement>" files one in data/tms.db afte
 Without a terminal the change is declined; --answers y,n gives the answers in advance (logged as by=script in the trace).
 
 Fault injection (tools/faults.py): FAULTS=search_corpus:503 python main.py "..." (also timeout, 429, schema, *n).
+Model failures (agent/failover.py): MODEL_FAULTS=503 python main.py "..." - the main model fails, the fallback answers.
 
 The test cases already in the TMS are read through the MCP server mcp_server/tms_server.py: main.py starts it as a
 subprocess for the request (config.yaml, section mcp) and its tools list_test_cases / get_test_case join the agent's tools.
@@ -100,7 +101,7 @@ def main() -> int:
         tools = build_registry(cfg, corpus, tms, session, os.getenv("FAULTS"),
                                extra_tools=mcp_tools(conn, cfg["mcp"]["tms"].get("hidden", ())) if conn else [],
                                ticket_store=McpTmsStore(conn))        # test cases are written by the server
-        result = run_agent(a.question, make_model(cfg, key), tools, limits,
+        result = run_agent(a.question, make_model(cfg, key, faults=os.getenv("MODEL_FAULTS")), tools, limits,
                            load_system_prompt(cfg["system_prompt"]), trace, confirm=confirm,
                            memory=[f["text"] for f in memory.facts], memory_block=memory.prompt_block())
     finally:

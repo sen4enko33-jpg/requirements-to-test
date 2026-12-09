@@ -12,6 +12,7 @@ services:
     env_file: .env                          # the secrets: only here, never in the image or in this file
     environment:
       REDIS_URL: redis://redis:6379/0       # overrides a localhost REDIS_URL of .env
+      MODEL_FAULTS: ${MODEL_FAULTS:-}       # fake model failures (step 5.1): MODEL_FAULTS=primary:503 docker compose up -d
     ports:
       - "${API_PORT:-8040}:8040"
     depends_on:

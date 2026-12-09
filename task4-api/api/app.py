@@ -53,6 +53,17 @@ class ChangesUnavailable(Exception):
     pass
 
 
+MODEL_RETRY_AFTER_S = 30
+
+
+class ModelUnavailable(Exception):
+    """No model answered (the main one and its fallbacks, step 5.1): 503 with Retry-After, not a 200 with no answer."""
+
+    def __init__(self, run_id: str):
+        super().__init__(run_id)
+        self.run_id = run_id
+
+
 def create_app(settings: Settings | None = None,
                build: Callable[[Settings], Awaitable[Runtime]] = build_runtime) -> FastAPI:
     """settings: None = from the environment; build: makes the Runtime in the lifespan (tests pass a light one)."""
@@ -132,6 +143,13 @@ def create_app(settings: Settings | None = None,
                                                       "detail": "proposed changes are kept in Redis, which is not available"},
                             headers={"Retry-After": "30"})
 
+    @app.exception_handler(ModelUnavailable)
+    async def _no_model(request: Request, exc: ModelUnavailable):
+        return JSONResponse(status_code=503, content={
+            "error": "model_unavailable", "retry_after_s": MODEL_RETRY_AFTER_S, "run_id": exc.run_id,
+            "detail": "the model service does not answer now (the main model and its fallback); try again later"},
+            headers={"Retry-After": str(MODEL_RETRY_AFTER_S), **_rate_headers(request)})
+
     @app.exception_handler(NotFound)
     async def _not_found(request: Request, exc: NotFound):
         return JSONResponse(status_code=404, content={"error": "not_found", "detail": str(exc)})
@@ -149,7 +167,9 @@ def create_app(settings: Settings | None = None,
                 "limits": rt.limiter.redis is not None, "prefetch": rt.prefetch_k}
 
     @app.post("/v1/ask", response_model=AskResponse,
-              responses={429: {"model": ErrorResponse}, 503: {"model": ErrorResponse}})
+              responses={429: {"model": ErrorResponse},
+                         503: {"model": ErrorResponse, "description": "limits_unavailable, or model_unavailable: no "
+                               "model answered (Retry-After)"}})
     async def ask(body: AskRequest, request: Request, response: Response, client_id: str = Depends(rate_limited),
                   rt: Runtime = Depends(get_runtime), model=Depends(get_model)) -> AskResponse:
         # the budget is reserved only now, after the body was validated: a 422 never holds money
@@ -158,6 +178,9 @@ def create_app(settings: Settings | None = None,
         result = await answer(rt, model, body.question, client_id, trace_id=request.state.trace_id)
         await rt.limiter.settle(reservation, result.usage.cost_usd)
         await metrics.observe_budget(rt.limiter, client_id)
+        if result.stop_reason == "model_error" and not result.pending_changes:
+            # step 5.1: no model answered; the cache was already tried first (a cached question never gets here)
+            raise ModelUnavailable(result.run_id)
         response.headers.update(_rate_headers(request, reservation, result.usage.cost_usd))
         return result
 

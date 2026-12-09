@@ -393,7 +393,7 @@ async def arun_agent(question: str, model: ChatModel, tools: ToolRegistry, limit
                   tokens_in=res.tokens_in, tokens_cached=res.tokens_cached, tokens_out=res.tokens_out, cost_usd=res.cost_usd,
                   latency_s=round(res.latency_s, 3),
                   attempts=res.attempts, attempt_errors=res.attempt_errors or None, finish_reason=res.finish_reason,
-                  error=res.error)
+                  error=res.error, model=res.model, failed_over=res.failed_over or None)
         if res.error:
             return finish(MODEL_ERROR, _partial(MODEL_ERROR, last_text, observations))
         if not res.tool_calls:

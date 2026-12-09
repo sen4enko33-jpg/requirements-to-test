@@ -214,7 +214,7 @@ def main() -> int:
     out = Path(a.out) if a.out else RUNS / run_name
     (out / "traces").mkdir(parents=True, exist_ok=True)
     system_prompt = (ROOT / "prompts" / f"system_{cfg['system_prompt']}.md").read_text(encoding="utf-8").strip()
-    model = make_model(cfg, key)
+    model = make_model(cfg, key, failover=False)      # the evaluations measure the main model, never a fallback
     corpus = Corpus()
     corpus.warm_up()
     tms = Tms(out / "tms.db")       # one file for the run, cleared for every task; the MCP server reads it

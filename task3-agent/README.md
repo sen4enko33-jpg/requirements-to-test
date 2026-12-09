@@ -26,6 +26,7 @@ about **$0.66 per 1000 requests** (mean of the final evaluation run, 2.2 model c
     python main.py "Які тест-кейси вже є в TMS?"
     python main.py "Покажи тест-кейс TC-0001"     # another team's: access denied (demo rows: python -m mcp_server.seed)
     FAULTS=search_corpus:503 python main.py "..." # fake failures: timeout, 429, 503, schema, lost
+    MODEL_FAULTS=primary:503 python main.py "..." # the main model fails: the fallback answers (agent/failover.py)
     python main.py "..." --max-steps 3 --max-cost 0.005
 
 Tests without a model: `for t in tests/test_*.py; do .venv/bin/python $t | tail -1; done` (419 checks).

@@ -134,8 +134,11 @@ f = Failing()
 app, c = client_with(f, tmp, redis=fake_redis(server))
 with c:
     for _ in range(2):
-        y = c.post("/v1/ask", headers=HEAD, json={"question": Q}).json()
-check("model error: not stored, the next request tries again", f.calls == 2 and y["stop_reason"] == "model_error"
+        r = c.post("/v1/ask", headers=HEAD, json={"question": Q})
+        y = r.json()
+# step 5.1: no model answered -> 503 model_unavailable (was a 200 with stop_reason model_error)
+check("model error: not stored, the next request tries again", f.calls == 2 and r.status_code == 503
+      and y["error"] == "model_unavailable"
       and fakeredis.FakeRedis(server=server).keys("*") == [])
 
 

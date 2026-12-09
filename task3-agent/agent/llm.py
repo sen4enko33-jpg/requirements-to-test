@@ -45,6 +45,9 @@ class ChatResult:
     # why each failed attempt failed (task 4, step 4.1): "http_429", "http_503", "timeout", "connection", ... A call that
     # succeeded on its 3rd attempt has two entries here; a failed call ends with the kind of its last error.
     attempt_errors: list[str] = field(default_factory=list)
+    # task 4, step 5.1 (agent/failover.py): the model that answered, and the models that failed before it in this call
+    model: str | None = None
+    failed_over: list[str] = field(default_factory=list)
 
     def assistant_message(self) -> dict:
         """The message to append to the conversation (the API needs the tool calls repeated back)."""
@@ -74,8 +77,9 @@ class OpenAIChat:
 
     def __init__(self, model: str, base_url: str, api_key: str, timeout_s: float = 60, max_retries: int = 3,
                  max_tokens: int = 1024, temperature: float = 0.0, price_per_1m: dict | None = None,
-                 extra_body: dict | None = None, client: AsyncOpenAI | None = None):
+                 extra_body: dict | None = None, client: AsyncOpenAI | None = None, faults=None):
         self.name = model
+        self.faults = faults            # agent/failover.py Faults: fake failures before every attempt (MODEL_FAULTS)
         self.timeout_s, self.max_retries, self.max_tokens, self.temperature = timeout_s, max_retries, max_tokens, temperature
         self.price = price_per_1m or {}
         self.extra_body = extra_body
@@ -144,6 +148,8 @@ class OpenAIChat:
             nonlocal attempts
             attempts += 1
             try:
+                if self.faults is not None:
+                    self.faults.check()
                 return await client.with_options(timeout=timeout).chat.completions.create(**self._request(messages, tools))
             except Exception as e:
                 errors.append(error_kind(e))
@@ -193,6 +199,8 @@ class OpenAIChat:
             content, calls, usage, finish, provider_error = [], {}, None, None, None
             try:
                 async with asyncio.timeout(timeout):          # the whole stream, not one read
+                    if self.faults is not None:
+                        self.faults.check()
                     stream = await client.with_options(timeout=timeout).chat.completions.create(
                         **self._request(messages, tools), stream=True, stream_options={"include_usage": True})
                     async for chunk in stream:
@@ -250,9 +258,23 @@ def error_kind(e: BaseException) -> str:
     return type(e).__name__
 
 
-def make_model(cfg: dict, api_key: str, client: AsyncOpenAI | None = None) -> OpenAIChat:
-    """client: a shared AsyncOpenAI (the API server's lifespan); None = the model makes its own on first use."""
+def make_model(cfg: dict, api_key: str, client: AsyncOpenAI | None = None, failover: bool = True,
+               faults: str | None = None):
+    """client: a shared AsyncOpenAI (the API server's lifespan); None = the model makes its own on first use.
+    failover: the models of model.fallbacks answer when the main one fails (agent/failover.py); the evaluations turn it
+    off, they measure the main model. faults: MODEL_FAULTS, fake failures of the models."""
+    from .failover import FailoverChat, Faults, parse
     m = cfg["model"]
-    return OpenAIChat(m["model"], m["base_url"], api_key, m.get("timeout_s", 60), m.get("max_retries", 3),
-                      m.get("max_tokens", 1024), m.get("temperature", 0.0), m.get("price_per_1m"), m.get("extra_body"),
-                      client=client)
+    spec = parse(faults)
+
+    def one(over: dict, role: str) -> OpenAIChat:
+        c = {**m, **over}
+        return OpenAIChat(c["model"], c["base_url"], api_key, c.get("timeout_s", 60), c.get("max_retries", 3),
+                          c.get("max_tokens", 1024), c.get("temperature", 0.0), c.get("price_per_1m"), c.get("extra_body"),
+                          client=client, faults=Faults(spec, role) if spec else None)
+
+    main = one({}, "primary")
+    fallbacks = (m.get("fallbacks") or []) if failover else []
+    if not fallbacks:
+        return main
+    return FailoverChat([main] + [one(f, "fallback") for f in fallbacks])

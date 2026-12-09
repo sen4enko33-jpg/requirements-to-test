@@ -50,6 +50,8 @@ MODEL_LATENCY = Histogram("agent_model_call_duration_seconds", "One model call, 
                           registry=REGISTRY)
 PROVIDER_ERRORS = Counter("agent_provider_errors_total", "Failed attempts of model calls by kind (retried or not)",
                           ["kind"], registry=REGISTRY)
+FALLBACKS = Counter("agent_model_fallbacks_total", "Model calls that went to a fallback model after the main one failed "
+                    "(step 5.1), by the model that took them and whether it answered", ["model", "outcome"], registry=REGISTRY)
 TOKENS = Counter("agent_tokens_total", "Tokens of the model", ["kind"], registry=REGISTRY)
 COST = Counter("agent_cost_usd_total", "Money spent on the model", ["client_id"], registry=REGISTRY)
 TOOL_CALLS = Counter("agent_tool_calls_total", "Tool calls by outcome (ok or the error kind)", ["tool", "outcome"],
@@ -97,6 +99,8 @@ def record_trace(events: list[dict], client_id: str | None) -> None:
             MODEL_LATENCY.observe(e.get("latency_s") or 0.0)
             for kind in e.get("attempt_errors") or []:
                 PROVIDER_ERRORS.labels(kind).inc()
+            if e.get("failed_over"):
+                FALLBACKS.labels(e.get("model") or "?", "error" if e.get("error") else "ok").inc()
             TOKENS.labels("in").inc(e.get("tokens_in") or 0)
             TOKENS.labels("out").inc(e.get("tokens_out") or 0)
             TOKENS.labels("cached").inc(e.get("tokens_cached") or 0)

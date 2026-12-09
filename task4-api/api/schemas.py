@@ -68,7 +68,9 @@ class AskResponse(BaseModel):
     tool_calls: list[ToolCallInfo]
     run_id: str = Field(description="Id of the trace of this request.")
     prompt_version: str
-    model: str
+    model: str = Field(description="The model that answered: a fallback when the main one failed (step 5.1).")
+    failed_over: list[str] = Field(default_factory=list, description=(
+        "The models that failed in this request before a fallback answered (empty: the main model answered)."))
     cached: bool = Field(False, description="True: the answer came from the cache; usage is then zero (nothing was spent).")
     cached_run_id: str | None = Field(None, description="For a cached answer: the run id of the request that made it.")
     pending_changes: list[PendingChange] = Field(default_factory=list, description=(
@@ -122,6 +124,7 @@ class ChangeResult(BaseModel):
 
 class ErrorResponse(BaseModel):
     error: Literal["unauthorized", "validation_error", "rate_limited", "budget_exceeded", "limits_unavailable",
-                   "not_found", "changes_unavailable", "internal_error"]
+                   "not_found", "changes_unavailable", "model_unavailable", "internal_error"]
     detail: str | list
     retry_after_s: int | None = None
+    run_id: str | None = None

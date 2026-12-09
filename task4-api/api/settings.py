@@ -60,6 +60,7 @@ def parse_api_keys(text: str | None) -> dict[str, str]:
 class Settings:
     api_keys: dict[str, str] = field(default_factory=dict)      # key -> client_id
     model_key: str = ""
+    model_faults: str | None = None   # MODEL_FAULTS: fake failures of the models (task3-agent/agent/failover.py), step 5.1
     trace_dir: Path = ROOT / "traces"
     redis_url: str = "redis://localhost:6379/0"
     cache_ttl_s: int = 86400
@@ -74,6 +75,7 @@ class Settings:
         load_dotenv(REPO / ".env")
         return cls(api_keys=parse_api_keys(os.environ.get("API_KEYS")),
                    model_key=(os.environ.get("OPENROUTER_API_KEY") or "").strip(),
+                   model_faults=os.environ.get("MODEL_FAULTS") or None,
                    trace_dir=Path(os.environ.get("API_TRACE_DIR", ROOT / "traces")),
                    redis_url=os.environ.get("REDIS_URL", "redis://localhost:6379/0"),
                    cache_ttl_s=int(os.environ.get("CACHE_TTL_S", 86400)),
