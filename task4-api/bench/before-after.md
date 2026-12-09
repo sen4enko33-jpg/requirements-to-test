@@ -28,8 +28,11 @@ written before the change).
 
 The p99 got worse: with 66 requests it is one request (n03, a question the documents do not answer: the prefetch found
 passages, the model searched once more and then asked for the same search again, which the guard refused; 3 model
-calls, the first token of the last one alone took 7.05 s at the provider). The tail
-is the model's latency on requests that still need several calls; prefetch does not shorten them.
+calls of 1.28 + 3.82 + 1.72 s). Without prefetch n03 took 2 calls (2.5-2.9 s) in every run; with it 3 calls in every
+run (5.1 / 5.7 / 7.8 s), so here the prefetch added a call. The 3.82 s call is the slowest of all 233 model calls of both
+benchmarks (the same call took 1.5 s in the other runs): provider variance on top of the extra call. The TTFT p99 of
+7.07 s is the same request: time from its start to the first text token, which includes all three calls. Requests with
+3+ model calls overall went from 13 to 4.
 
 ## Evaluation gate (task 3: 49 scenarios x 3, mostly in Ukrainian)
 
