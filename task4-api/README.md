@@ -11,9 +11,89 @@ client -> POST /v1/jobs -> 202 job_id ... background: the same path per question
 Status: steps 1-4 of the case: the API (FastAPI endpoints, schemas, API keys, SSE stream, cache, rate limit and daily
 budget in Redis, background jobs, Docker + compose, CI), cost and latency (step 2), guardrails (step 3: personal data,
 prompt injection, changes confirmed by a person, [threat model](#threat-model-step-34)), observability (step 4:
-[tracing](#tracing-step-41), [metrics](#metrics-step-42), [alerts](#alerts-step-43)), [failover of the
+[tracing](#tracing-step-41), [metrics](#metrics-step-42), [alerts](#alerts-step-43)), [architecture](#architecture-step-52) and [failover of the
 model](#failover-of-the-model-step-51) (step 5). **Redis is required**: without it every `/v1` request gets 503 (the
 limits cannot be checked); compose starts it.
+
+## Architecture (step 5.2)
+
+```mermaid
+flowchart TB
+    client(["client<br/>X-API-Key"])
+
+    subgraph gateway["Gateway: FastAPI (task4-api/api)"]
+        direction TB
+        auth["API key<br/>401 / 422"]
+        limits["rate limit + daily budget<br/>429 / 503"]
+        gin["guardrails in<br/>PII mask, injection block"]
+        cache{"answer cache<br/>hit?"}
+        auth --> limits --> gin --> cache
+    end
+
+    subgraph reasoning["Reasoning: agent loop (task3-agent/agent/loop.py)"]
+        direction TB
+        loop["agent loop<br/>limits: steps, tokens, $, time"]
+        gout["guardrails out<br/>mask + clean tool results,<br/>citation check"]
+        confirm["change? -> pending,<br/>a person approves"]
+        loop <--> gout
+        loop --> confirm
+    end
+
+    subgraph failover["Failover (agent/failover.py)"]
+        direction TB
+        main["main: gpt-4o-mini<br/>3 retries"]
+        fb["fallback: mistral-small-3.2"]
+        down["no model: 503 + Retry-After"]
+        main -- "timeout / 429 / 5xx" --> fb
+        fb -- "fails too" --> down
+    end
+
+    subgraph retrieval["Retrieval (task2-rag)"]
+        direction TB
+        search["search_corpus<br/>BM25 + vectors (Chroma)<br/>+ reranker"]
+        corpus[("corpus<br/>+ corpus_extra")]
+        search --> corpus
+    end
+
+    subgraph memory["Memory and state"]
+        direction TB
+        redis[("Redis: cache, limits,<br/>jobs, pending changes")]
+        session["session of a request:<br/>messages, passages seen"]
+        tms[("TMS: SQLite<br/>via MCP server")]
+    end
+
+    subgraph obs["Observability"]
+        direction TB
+        traces["trace JSONL<br/>one trace_id"]
+        prom["metrics :9100 -> Prometheus"]
+        am["Alertmanager -> on-call"]
+        prom --> am
+    end
+
+    provider(["OpenRouter"])
+
+    client --> auth
+    cache -- "hit" --> client
+    cache -- "miss" --> loop
+    loop -- "model call" --> main
+    main --> provider
+    fb --> provider
+    loop -- "tool call" --> search
+    confirm -- "approve: POST /v1/changes" --> tms
+    gateway -.-> redis
+    reasoning -.-> session
+    reasoning -.-> traces
+    gateway -.-> prom
+```
+
+| block | what | where |
+|---|---|---|
+| gateway | API keys, rate limit and daily budget per key, guardrails of the question (personal data masked, a takeover blocked without a model call), the answer cache | `api/app.py`, `api/limits.py`, `api/cache.py`, `task3-agent/agent/pii.py`, `injection.py` |
+| reasoning | the agent loop with its limits (steps, tool calls, tokens, $, time); every tool result masked and cleaned of instructions; citations checked in code; a change only proposed, a person approves it | `task3-agent/agent/loop.py`, `api/changes.py` |
+| retrieval | hybrid search of the corpus of task 2: BM25 + vectors (Chroma) + a reranker, with document versions | `task2-rag/rag/retrieval`, `task3-agent/tools/corpus.py` |
+| memory | Redis: the cache, the limits, the jobs, the pending changes; per request: the conversation and the passages seen (the citation check); the TMS (SQLite) behind its MCP server. The long-term memory of a user (task 3) is in the CLI only, not in the API | `api/runtime.py`, `task3-agent/mcp_server` |
+| failover | the main model with retries, then the fallback model; no model: the cache, else 503 + Retry-After | `task3-agent/agent/failover.py`, [below](#failover-of-the-model-step-51) |
+| observability | one trace per request (one `trace_id`), Prometheus metrics, alerts to the on-call | [tracing](#tracing-step-41), [metrics](#metrics-step-42), [alerts](#alerts-step-43) |
 
 ## Run (Docker, one command)
 
