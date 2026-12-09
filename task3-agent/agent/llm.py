@@ -42,6 +42,9 @@ class ChatResult:
     finish_reason: str | None = None
     error: str | None = None                               # set when the call failed after all retries
     tokens_cached: int = 0                                 # input tokens the provider read from its prompt cache
+    # why each failed attempt failed (task 4, step 4.1): "http_429", "http_503", "timeout", "connection", ... A call that
+    # succeeded on its 3rd attempt has two entries here; a failed call ends with the kind of its last error.
+    attempt_errors: list[str] = field(default_factory=list)
 
     def assistant_message(self) -> dict:
         """The message to append to the conversation (the API needs the tool calls repeated back)."""
@@ -134,25 +137,31 @@ class OpenAIChat:
         if on_delta is not None:
             return await self._chat_stream(messages, tools, timeout, on_delta)
         attempts = 0
+        errors: list[str] = []
         client = self.client()
 
         async def call():
             nonlocal attempts
             attempts += 1
-            return await client.with_options(timeout=timeout).chat.completions.create(**self._request(messages, tools))
+            try:
+                return await client.with_options(timeout=timeout).chat.completions.create(**self._request(messages, tools))
+            except Exception as e:
+                errors.append(error_kind(e))
+                raise
 
         start = time.perf_counter()
         try:
             resp = await AsyncRetrying(retry=retry_if_exception_type(RETRYABLE), stop=stop_after_attempt(self.max_retries),
                                        wait=wait_exponential(multiplier=1, max=20), reraise=True)(call)
         except Exception as e:
-            return ChatResult(None, latency_s=time.perf_counter() - start, attempts=attempts, error=f"{type(e).__name__}: {e}")
+            return ChatResult(None, latency_s=time.perf_counter() - start, attempts=attempts, error=f"{type(e).__name__}: {e}",
+                              attempt_errors=errors)
         latency = time.perf_counter() - start
         usage = resp.usage
         tin = usage.prompt_tokens if usage else 0
         tout = usage.completion_tokens if usage else 0
         res = ChatResult(None, tokens_in=tin, tokens_out=tout, cost_usd=self._cost(usage, tin, tout), latency_s=latency,
-                         attempts=attempts, tokens_cached=self._cached(usage))
+                         attempts=attempts, tokens_cached=self._cached(usage), attempt_errors=errors)
         provider_error = (resp.model_extra or {}).get("error")
         if provider_error:
             res.error = f"provider error: {json.dumps(provider_error, ensure_ascii=False)}"
@@ -177,6 +186,7 @@ class OpenAIChat:
         client = self.client()
         start = time.perf_counter()
         attempt = 0
+        errors: list[str] = []
         while True:
             attempt += 1
             sent = False
@@ -206,25 +216,38 @@ class OpenAIChat:
                                     c["arguments"] += tc.function.arguments or ""
                 break
             except (*RETRYABLE, TimeoutError) as e:
+                errors.append(error_kind(e))
                 if not sent and attempt < self.max_retries and not isinstance(e, TimeoutError):
                     await asyncio.sleep(min(20, 2 ** (attempt - 1)))
                     continue
                 why = " after a part of the answer was sent" if sent else ""
                 return ChatResult("".join(content) or None, latency_s=time.perf_counter() - start, attempts=attempt,
-                                  error=f"{type(e).__name__}{why}: {e}")
+                                  error=f"{type(e).__name__}{why}: {e}", attempt_errors=errors)
             except Exception as e:
+                errors.append(error_kind(e))
                 return ChatResult("".join(content) or None, latency_s=time.perf_counter() - start, attempts=attempt,
-                                  error=f"{type(e).__name__}: {e}")
+                                  error=f"{type(e).__name__}: {e}", attempt_errors=errors)
         tin = usage.prompt_tokens if usage else 0
         tout = usage.completion_tokens if usage else 0
         res = ChatResult("".join(content) or None, tokens_in=tin, tokens_out=tout, cost_usd=self._cost(usage, tin, tout),
                          latency_s=time.perf_counter() - start, attempts=attempt, finish_reason=finish,
-                         tokens_cached=self._cached(usage))
+                         tokens_cached=self._cached(usage), attempt_errors=errors)
         if provider_error:
             res.error = f"provider error: {json.dumps(provider_error, ensure_ascii=False)}"
             return res
         res.tool_calls = [ToolCall(c["id"] or f"call_{i}", c["name"], c["arguments"] or "{}") for i, c in sorted(calls.items())]
         return self._check(res)
+
+
+def error_kind(e: BaseException) -> str:
+    """A short kind of a provider error for the trace and the metrics (429 of the provider vs ours, 5xx, timeouts)."""
+    if isinstance(e, (TimeoutError, openai.APITimeoutError)):
+        return "timeout"
+    if isinstance(e, openai.APIStatusError):
+        return f"http_{e.status_code}"
+    if isinstance(e, openai.APIConnectionError):
+        return "connection"
+    return type(e).__name__
 
 
 def make_model(cfg: dict, api_key: str, client: AsyncOpenAI | None = None) -> OpenAIChat:

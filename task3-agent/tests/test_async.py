@@ -98,6 +98,17 @@ res = asyncio.run(model_with(api, max_retries=2).chat([{"role": "user", "content
 check("chat: after the last retry the error is returned, not raised", res.error and "InternalServerError" in res.error
       and res.attempts == 2)
 
+# --- the kind of every failed attempt is kept (task 4, step 4.1: the 429 of the provider in the trace and the metrics)
+api = FakeApi(429, 503, completion("fine"))
+res = asyncio.run(model_with(api, max_retries=3).chat([{"role": "user", "content": "q"}], [], timeout_s=10))
+check("chat: the kinds of the retried errors (http_429, http_503), then the answer",
+      res.content == "fine" and res.attempts == 3 and res.attempt_errors == ["http_429", "http_503"])
+t = Trace()
+run_agent("question?", model_with(FakeApi(429, completion("fine")), max_retries=2), ToolRegistry([ECHO]), LIM, "sys", t)
+check("trace: the model event carries attempt_errors", t.of("model")[0]["attempt_errors"] == ["http_429"])
+res = asyncio.run(model_with(FakeApi(429), max_retries=2).chat([{"role": "user", "content": "q"}], []))
+check("chat: a call that failed on 429 every time lists every attempt", res.error and res.attempt_errors == ["http_429"] * 2)
+
 # --- the whole agent loop on the async model
 api = FakeApi(completion(tool_calls=[("echo", '{"text": "ping"}')]), completion("The tool said ping."))
 r = run_agent("question?", model_with(api), ToolRegistry([ECHO]), LIM, "sys", Trace())

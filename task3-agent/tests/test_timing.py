@@ -127,8 +127,10 @@ run_agent("How many days?", Scripted(
     ChatResult(None, tool_calls=[ToolCall("c1", "search_corpus", '{"query": "remote work days"}')]),
     ChatResult("Up to 3 days.")), reg, Limits(), "sys", t)
 ev = t.of("tool")[0]
-check("trace: the tool event has stages and latency_s", set(ev["stages"]) == {"bm25_s", "embed_query_s", "rerank_s", "vector_s"}
-      and ev["latency_s"] >= ev["stages"]["rerank_s"])
+check("trace: the tool event has the stages of the search, the time of the guardrails (step 4.1) and latency_s",
+      set(ev["stages"]) == {"bm25_s", "embed_query_s", "rerank_s", "vector_s", "guard_s"}
+      and ev["latency_s"] >= ev["stages"]["rerank_s"] and 0 <= ev["stages"]["guard_s"] < 1)
+check("trace: the start event has the time of the input guardrails", 0 <= t.of("start")[0]["guard_s"] < 5)
 
 # --- the real Corpus instruments the retriever it makes
 import rag.retrieval.factory as factory  # noqa: E402

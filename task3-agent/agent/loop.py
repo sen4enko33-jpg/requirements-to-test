@@ -15,6 +15,7 @@ import asyncio
 import inspect
 import json
 import re
+import time
 from collections import Counter
 from dataclasses import dataclass, field
 from typing import Awaitable, Callable
@@ -209,7 +210,7 @@ async def _prefetch(question: str, k: int, tools: ToolRegistry, limits: Limits, 
         found = 0
     call_id = "prefetch_0"
     if found:
-        out.content = await _guard_result(PREFETCH_TOOL, out.content, trace, 0)
+        await _guarded(out, PREFETCH_TOOL, trace, 0)
         trace.log("tool", step=0, call_id=call_id, name=PREFETCH_TOOL, arguments=args, ok=True, error_kind=None,
                   attempts=out.attempts, attempt_errors=out.errors, result=out.content, latency_s=round(out.latency_s, 3),
                   stages=out.stages, prefetch=True)
@@ -233,6 +234,13 @@ def _mask_result(tool: str, content: str) -> str:
     """The public documents get only the precise rules (a name detector would mask roles and section numbers there,
     agent/pii.py); the results of every other tool (the TMS: private data) get the full masking."""
     return pii.mask_patterns(content)[0] if tool in CORPUS_TOOLS else pii.mask_text(content)
+
+
+async def _guarded(out: ToolOutcome, tool: str, trace: Trace, step: int) -> None:
+    """_guard_result on a tool outcome, its time added to the stages of the call (guard_s) for the trace."""
+    t = time.perf_counter()
+    out.content = await _guard_result(tool, out.content, trace, step, out.ok)
+    out.stages = {**(out.stages or {}), "guard_s": round(time.perf_counter() - t, 4)}
 
 
 async def _guard_result(tool: str, content: str, trace: Trace, step: int, ok: bool = True) -> str:
@@ -312,7 +320,9 @@ async def arun_agent(question: str, model: ChatModel, tools: ToolRegistry, limit
         return (pii.mask_obj(question, pii_found), pii.mask_obj(memory or []), pii.mask_obj(memory_block, pii_found),
                 pii.mask_obj(history or [], pii_found))
 
+    t_guard = time.perf_counter()
     masked_question, memory, memory_block, history = await asyncio.to_thread(mask_input)
+    guard_s = round(time.perf_counter() - t_guard, 4)       # step 4.1: the time of the input guardrails in the trace
     system = f"{system_prompt}\n\n{memory_block}" if memory_block else system_prompt
     user_text = with_corrections(masked_question, memory)     # a /fix of the same question goes next to it
     messages = [{"role": "system", "content": system}, *history, {"role": "user", "content": user_text}]
@@ -328,7 +338,7 @@ async def arun_agent(question: str, model: ChatModel, tools: ToolRegistry, limit
     done_calls: set[tuple[str, str]] = set()
     trace.log("start", question=masked_question, model=getattr(model, "name", "?"), tools=[s["function"]["name"] for s in schemas],
               tool_versions={t.name: t.version for t in tools.tools.values() if t.version}, limits=vars(limits),
-              memory=memory, user_message=user_text if user_text != masked_question else None)
+              memory=memory, user_message=user_text if user_text != masked_question else None, guard_s=guard_s)
     if pii_found:
         trace.log("guardrail", kind="pii", where="input", found=dict(pii_found))
     seen_refs: set[str] = set(REF.findall(json.dumps(history, ensure_ascii=False)))   # cited in this conversation before
@@ -382,7 +392,8 @@ async def arun_agent(question: str, model: ChatModel, tools: ToolRegistry, limit
                   tool_calls=[{"id": c.id, "name": c.name, "arguments": c.arguments} for c in res.tool_calls],
                   tokens_in=res.tokens_in, tokens_cached=res.tokens_cached, tokens_out=res.tokens_out, cost_usd=res.cost_usd,
                   latency_s=round(res.latency_s, 3),
-                  attempts=res.attempts, finish_reason=res.finish_reason, error=res.error)
+                  attempts=res.attempts, attempt_errors=res.attempt_errors or None, finish_reason=res.finish_reason,
+                  error=res.error)
         if res.error:
             return finish(MODEL_ERROR, _partial(MODEL_ERROR, last_text, observations))
         if not res.tool_calls:
@@ -436,7 +447,7 @@ async def arun_agent(question: str, model: ChatModel, tools: ToolRegistry, limit
                                               time_left_s=left)
                 if out.ok and key is not None:
                     done_calls.add(key)
-            out.content = await _guard_result(call.name, out.content, trace, step, out.ok)   # masked, instructions removed
+            await _guarded(out, call.name, trace, step)        # masked, instructions removed
             if out.ok:
                 seen_refs.update(_refs_of(out.content))
             calls.append({"step": step, "name": call.name, "args": out.args, "ok": out.ok, "error_kind": out.error_kind,

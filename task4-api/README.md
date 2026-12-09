@@ -276,6 +276,45 @@ only the rows of its team, and the server has no tool to update or delete a test
 process gets only an allow-list of the environment (`PATH`, `HOME`, locale, temp dirs): before this step it inherited
 the whole environment of the API, `OPENROUTER_API_KEY` and `API_KEYS` included.
 
+## Tracing (step 4.1)
+
+Every request is one trace with one id. The id is the `X-Trace-Id` header of the response (an error too), the `run_id`
+of the answer, the name of the trace file (`traces/<id>.jsonl`, one JSON event per line) and the `[id]` in every line
+of the server log of that request, which ends with an access line (`POST /v1/ask 200 1.234s`). A question of a job has
+a trace of its own with the `job_id`; an approval has its own with `proposed_in`, the id of the request that proposed
+the change. We keep our own JSON trace (no Langfuse or OpenTelemetry): it already has every stage, and needs no other
+service; the masking of step 3.1 applies to it.
+
+| event | stage | what it carries |
+|---|---|---|
+| `api` | the entry of the API | client, `guard_s` (masking of the question), `job_id` |
+| `cache` | the cache of answers | hit or miss, stored or why not |
+| `start` | the agent | model, tools, limits, `guard_s` (input guardrails) |
+| `prefetch`, `tool` | the search and the tools | arguments, ok / error kind, retries, latency, `stages` (embed, vector, bm25, rerank, `guard_s`: masking and injection cleaning of the result) |
+| `model` | every model call | tokens in / cached / out, cost, latency, attempts, `attempt_errors` (`http_429`, `http_503`, `timeout`, ...: the provider errors it retried) |
+| `guardrail` | personal data, injection, citations | what was found or removed (rule names, counts; never the values) |
+| `confirm` | a change | approved, declined or pending, by whom |
+| `stop` | the end | stop reason, the answer, totals (steps, tool calls, tokens, cost, time) |
+
+A trace as a timeline:
+
+```bash
+../task3-agent/.venv/bin/python -m api.trace_view <X-Trace-Id>          # or a path to a .jsonl
+```
+
+```
+   t, s  stage                                   took, s  tokens in/out    cost, $  note
+  0.007  agent start: guardrails                   0.003                            model openai/gpt-4o-mini
+  1.015  model, step 1                             1.004        2851/16    0.00029  calls search_corpus
+  1.685  guardrail injection (tool:search_corpus)                                     {"rules": [...], "action": "removed"}
+  1.685  tool search_corpus                        0.668                            ok; embed_query 0.006 ... rerank 0.657
+  ...
+  6.324  stop: answered                            6.320      10069/145    0.00098  steps 3, tool calls 3
+time by stage of 6.320 s: model 5.614 s (89%), search 0.667 s (11%), tools 0.012 s (0%)
+```
+
+Tests: `tests/test_tracing_api.py`, `task3-agent/tests/test_async.py` (the retried 429) and `task3-agent/tests/test_timing.py`.
+
 ## Threat model (step 3.4)
 
 The "lethal trifecta" (Simon Willison): an agent that has **private data**, reads **untrusted content** and can

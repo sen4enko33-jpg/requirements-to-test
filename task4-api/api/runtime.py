@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import time
 import sys
 from dataclasses import dataclass, field
 from functools import cached_property
@@ -21,6 +22,7 @@ from .cache import AnswerCache, cache_key, cacheable, may_use_cache, sha
 from .changes import ApiConfirmer, ChangeStore, public
 from .jobs import JobStore
 from .limits import Limiter
+from . import logs
 from .schemas import AskResponse, PendingChange, ToolCallInfo, Usage
 from .settings import Settings, import_task3
 
@@ -161,16 +163,29 @@ def to_response(result: AgentResult, rt: Runtime, model, **extra) -> AskResponse
         pending_changes=[PendingChange(**public(p)) for p in result.pending], **extra)
 
 
-async def answer(rt: Runtime, model, question: str, client_id: str, on_event=None) -> AskResponse:
+async def answer(rt: Runtime, model, question: str, client_id: str, on_event=None,
+                 trace_id: str | None = None, job_id: str | None = None) -> AskResponse:
     """One question of one client, through the cache: a stored answer is returned without a model call; a new answer is
     stored when api/cache.py allows it. Every request has its trace, a cache hit too (event cache, hit true).
     The question is masked first (agent/pii.py, step 3.1): from here on the cache key, the jobs in Redis, the trace, the
     log and the model see only the masks."""
+    t = time.perf_counter()
     question, found = await asyncio.to_thread(pii.mask, question)    # spaCy is CPU work: not on the event loop
-    trace = Trace(rt.trace_dir)
+    guard_s = round(time.perf_counter() - t, 4)
+    trace = Trace(rt.trace_dir, run_id=trace_id)    # trace_id: the X-Trace-Id of the request; None (a job) = a new one
+    token = logs.trace_id.set(trace.run_id)         # the log lines of this question carry its trace id
+    try:
+        return await _answer(rt, model, question, client_id, on_event, trace, found, guard_s, job_id)
+    finally:
+        logs.trace_id.reset(token)
+
+
+async def _answer(rt: Runtime, model, question: str, client_id: str, on_event, trace: Trace, found, guard_s: float,
+                  job_id: str | None) -> AskResponse:
     session = Session(run_id=trace.run_id, request=question)
     tools = rt.tools(session)
-    trace.log("api", client_id=client_id, prompt_version=rt.prompt_version, stream=on_event is not None)
+    trace.log("api", client_id=client_id, prompt_version=rt.prompt_version, stream=on_event is not None, job_id=job_id,
+              guard_s=guard_s)
     if found:
         trace.log("guardrail", kind="pii", where="api", found=dict(found))
     use_cache = rt.cache.redis is not None and may_use_cache(question)

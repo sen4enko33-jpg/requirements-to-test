@@ -85,10 +85,10 @@ def public(rec: dict) -> dict:
             "reject_url": f"/v1/changes/{cid}/reject"}
 
 
-async def execute(rt, rec: dict, client_id: str) -> dict:
+async def execute(rt, rec: dict, client_id: str, trace_id: str | None = None) -> dict:
     """Runs the approved change: the stored arguments, through the same tool and checks as in the agent, no model.
     Its own trace (events api, confirm, tool, stop) links to the request that proposed it (proposed_in)."""
-    trace = Trace(rt.trace_dir)
+    trace = Trace(rt.trace_dir, run_id=trace_id)
     trace.log("api", client_id=client_id, action="approve", change_id=rec["change_id"][:8], proposed_in=rec["run_id"])
     trace.log("confirm", name=rec["tool"], args=rec["args"], approved=True, by="api", note="approved by the person")
     ref = rec["args"].get("requirement_ref")

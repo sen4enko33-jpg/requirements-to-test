@@ -19,12 +19,17 @@ from .pii import mask_obj
 
 
 # fields made by the code (ids of runs, calls, changes): masking them could only break the links between traces
-IDS = ("call_id", "proposed_in", "cached_run_id", "change_id", "step")
+IDS = ("call_id", "proposed_in", "cached_run_id", "change_id", "job_id", "step")
 
 
 class Trace:
+    @staticmethod
+    def new_id() -> str:
+        """A run id: the time it started and 6 random hex digits (the API also returns it as X-Trace-Id)."""
+        return datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
+
     def __init__(self, directory: str | Path | None = None, run_id: str | None = None):
-        self.run_id = run_id or datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
+        self.run_id = run_id or self.new_id()
         self.events: list[dict] = []
         self.path: Path | None = None
         self._t0 = time.monotonic()

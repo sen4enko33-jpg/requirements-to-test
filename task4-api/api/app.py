@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import hmac
 import logging
+import time
 from contextlib import asynccontextmanager
 from typing import Awaitable, Callable
 
@@ -35,6 +36,7 @@ from .schemas import (AskRequest, AskResponse, ChangeResult, ErrorResponse, JobA
                       PendingChange)
 from .settings import Settings
 from .sse import event_stream
+from agent.trace import Trace  # noqa: E402 (api.runtime put task 3 on the path)
 
 log = logging.getLogger("api")
 
@@ -71,6 +73,24 @@ def create_app(settings: Settings | None = None,
 
     app = FastAPI(title="Requirements agent API", version="1.0", lifespan=lifespan,
                   responses={401: {"model": ErrorResponse}, 422: {"model": ErrorResponse}})
+
+    @app.middleware("http")
+    async def trace_ids(request: Request, call_next):
+        """Every request gets its trace id (step 4.1): the X-Trace-Id header, the run_id and the trace file of the agent,
+        and the id in every log line of the request, ending with one access line (method, path, status, seconds)."""
+        tid = Trace.new_id()
+        request.state.trace_id = tid
+        token = logs.trace_id.set(tid)
+        start, status = time.perf_counter(), 500
+        try:
+            response = await call_next(request)
+            status = response.status_code
+            response.headers["X-Trace-Id"] = tid
+            return response
+        finally:
+            if request.url.path != "/health":            # the health check of compose every 10 s is noise
+                log.info("%s %s %d %.3fs", request.method, request.url.path, status, time.perf_counter() - start)
+            logs.trace_id.reset(token)
 
     @app.exception_handler(RequestValidationError)
     async def _invalid(request: Request, exc: RequestValidationError):
@@ -122,7 +142,8 @@ def create_app(settings: Settings | None = None,
                   rt: Runtime = Depends(get_runtime), model=Depends(get_model)) -> AskResponse:
         # the budget is reserved only now, after the body was validated: a 422 never holds money
         reservation = await rt.limiter.reserve(client_id)
-        result = await answer(rt, model, body.question, client_id)     # a crash keeps the reservation (safe side)
+        # a crash keeps the reservation (safe side)
+        result = await answer(rt, model, body.question, client_id, trace_id=request.state.trace_id)
         await rt.limiter.settle(reservation, result.usage.cost_usd)
         response.headers.update(_rate_headers(request, reservation, result.usage.cost_usd))
         return result
@@ -136,9 +157,10 @@ def create_app(settings: Settings | None = None,
         """The same question as /v1/ask, answered as Server-Sent Events while the agent works. The key, the body, the
         rate and the budget are checked before the stream starts: 401, 422, 429 and 503 are ordinary JSON responses."""
         reservation = await rt.limiter.reserve(client_id)
+        trace_id = request.state.trace_id
 
         async def run(on_event) -> dict:
-            result = await answer(rt, model, body.question, client_id, on_event=on_event)
+            result = await answer(rt, model, body.question, client_id, on_event=on_event, trace_id=trace_id)
             await rt.limiter.settle(reservation, result.usage.cost_usd)  # cancelled or crashed: the reservation stays
             return result.model_dump()
 
@@ -161,7 +183,7 @@ def create_app(settings: Settings | None = None,
         job = await rt.jobs.create(client_id, questions)
 
         async def ask(question: str) -> AskResponse:
-            return await answer(rt, model, question, client_id)
+            return await answer(rt, model, question, client_id, job_id=job["job_id"])
 
         async def settle(cost_usd: float) -> None:
             await rt.limiter.settle(reservation, cost_usd)
@@ -209,7 +231,7 @@ def create_app(settings: Settings | None = None,
         if rec is None:
             raise NotFound(NO_CHANGE)
         response.headers.update(_rate_headers(request))
-        return ChangeResult(**await changes.execute(rt, rec, client_id))
+        return ChangeResult(**await changes.execute(rt, rec, client_id, request.state.trace_id))
 
     @app.post("/v1/changes/{change_id}/reject", response_model=ChangeResult,
               responses={404: {"model": ErrorResponse}, 503: {"model": ErrorResponse}})

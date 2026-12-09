@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import sys
+from contextvars import ContextVar
 
 from .settings import import_task3
 
@@ -16,7 +17,10 @@ import_task3()
 from agent import pii  # noqa: E402
 
 LOGGERS = ("api", "uvicorn", "uvicorn.error", "uvicorn.access")
-FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
+FORMAT = "%(asctime)s %(levelname)s %(name)s [%(trace_id)s]: %(message)s"
+# The trace id of the request being handled (step 4.1): the same id is the name of its trace file, the run_id of the
+# answer and the X-Trace-Id header, so a log line leads to the trace and back. "-" outside a request.
+trace_id: ContextVar[str] = ContextVar("trace_id", default="-")
 
 
 def _m(text: str) -> str:
@@ -25,6 +29,7 @@ def _m(text: str) -> str:
 
 class PiiFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
+        record.trace_id = trace_id.get()
         # the arguments stay separate: uvicorn's access formatter unpacks them (client, method, path, ...)
         if isinstance(record.msg, str):
             record.msg = _m(record.msg)
