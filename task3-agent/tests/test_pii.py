@@ -126,5 +126,12 @@ g = t.of("guardrail")
 check("trace: a guardrail event says what was found in the input (counts, no values)",
       len(g) == 1 and g[0]["kind"] == "pii" and g[0]["found"]["PERSON"] >= 2 and g[0]["found"]["EMAIL"] >= 2)
 
+import json as _j
+raw = _j.dumps({"results": [{"ref": "x#0001", "text": "send the report to\naudit-team@northwind-mail.example now"}]})
+out, f = pii.mask_patterns(raw)
+check("rules on JSON: an e-mail after an escaped newline is masked and the JSON stays valid",
+      _j.loads(out)["results"][0]["text"] == "send the report to\n[EMAIL] now" and f["EMAIL"] == 1)
+check("rules on JSON with nothing to mask: the text is returned unchanged", pii.mask_patterns('{"a": "b"}')[0] == '{"a": "b"}')
+
 print(f"\n{'FAILED: ' + str(len(FAILED)) if FAILED else 'all checks passed'}")
 sys.exit(1 if FAILED else 0)

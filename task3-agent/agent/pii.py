@@ -154,6 +154,11 @@ def _json(text: str):
 
 @lru_cache(maxsize=4096)
 def _rules(text: str) -> tuple[str, tuple]:
+    data = _json(text)
+    if data is not None:                    # value by value: on the raw JSON text the e-mail rule took the "n" of an
+        found: Counter = Counter()          # escaped newline ("to\naudit-team@...") and left "\[EMAIL]", broken JSON
+        masked = mask_obj(data, found, full=False)
+        return (json.dumps(masked, ensure_ascii=False) if found else text), tuple(found.items())
     return _apply(text, _rule_spans(text))
 
 

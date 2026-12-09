@@ -21,7 +21,7 @@ from typing import Awaitable, Callable
 
 from tools.registry import ToolOutcome, ToolRegistry
 
-from . import pii
+from . import injection, pii
 from .confirm import Confirmer, deny_all
 from .memory import with_corrections
 from .limits import ANSWERED, LIMIT_REASONS, MODEL_ERROR, Budget, Limits
@@ -110,6 +110,8 @@ NOT_CONFIRMED = ("ERROR: not_confirmed: the user did not allow {tool}; nothing w
                  "request; tell the user that nothing was created.")
 ALREADY_DECLINED = ("ERROR: not_confirmed: the user already declined a change in this request, so {tool} was not run and the "
                     "user was not asked again; nothing was changed. Tell the user that nothing was created.")
+BLOCKED = "blocked"         # the user's message tried to take over the agent (agent/injection.py): no model call
+REF = re.compile(r"\[([A-Za-z0-9_.-]+#\d{4})\]")      # a citation in an answer: [doc_id#0001]
 DUPLICATE = ("ERROR: duplicate_call: {tool} was already called with exactly these arguments in this request; its result is "
              "above. Do not repeat it: answer from what you have (say so if the documents do not cover the question) or "
              "call a tool with different arguments.")
@@ -184,6 +186,7 @@ async def _prefetch(question: str, k: int, tools: ToolRegistry, limits: Limits, 
         found = 0
     call_id = "prefetch_0"
     if found:
+        out.content = await _guard_result(PREFETCH_TOOL, out.content, trace, 0)
         trace.log("tool", step=0, call_id=call_id, name=PREFETCH_TOOL, arguments=args, ok=True, error_kind=None,
                   attempts=out.attempts, attempt_errors=out.errors, result=out.content, latency_s=round(out.latency_s, 3),
                   stages=out.stages, prefetch=True)
@@ -195,12 +198,43 @@ async def _prefetch(question: str, k: int, tools: ToolRegistry, limits: Limits, 
 
 
 CORPUS_TOOLS = {"search_corpus", "get_passage", "list_documents"}
+REF_FIELD = re.compile(r'"ref":\s*"([^"]+)"')
+
+
+def _refs_of(content: str) -> set[str]:
+    """The passages a tool result holds (search_corpus, get_passage: "ref" of every hit)."""
+    return set(REF_FIELD.findall(content or ""))
 
 
 def _mask_result(tool: str, content: str) -> str:
     """The public documents get only the precise rules (a name detector would mask roles and section numbers there,
     agent/pii.py); the results of every other tool (the TMS: private data) get the full masking."""
     return pii.mask_patterns(content)[0] if tool in CORPUS_TOOLS else pii.mask_text(content)
+
+
+async def _guard_result(tool: str, content: str, trace: Trace, step: int) -> str:
+    """A tool result as the model will get it: personal data masked (step 3.1), paragraphs that give instructions to an
+    AI removed (step 3.2, agent/injection.py; a guardrail event names the rules, the text itself stays in no event)."""
+    content = await asyncio.to_thread(_mask_result, tool, content)
+    content, hits = injection.clean(content)
+    if hits:
+        trace.log("guardrail", kind="injection", where=f"tool:{tool}", step=step, rules=sorted(set(hits)), action="removed")
+    return content
+
+
+def check_citations(answer: str, seen: set[str]) -> tuple[str, list[str]]:
+    """Format of the answer checked in code (step 3.2): every [ref] must be a passage a tool returned in this request.
+    An unknown one (made up, or planted by a document) is taken out, and the answer says so.
+    -> (the answer, the refs taken out)."""
+    bad = sorted({r for r in REF.findall(answer or "") if r not in seen})
+    if not bad:
+        return answer, []
+    for r in bad:
+        answer = answer.replace(f"[{r}]", "")
+    uk = bool(CYRILLIC.search(answer))
+    note = (f"(Посилання {', '.join(bad)} прибрано: агент не читав цих фрагментів у цьому запиті.)" if uk else
+            f"(Citation {', '.join(bad)} removed: the agent did not read these passages in this request.)")
+    return f"{answer.rstrip()}\n\n{note}", bad
 
 
 def _streams(model) -> bool:
@@ -269,18 +303,27 @@ async def arun_agent(question: str, model: ChatModel, tools: ToolRegistry, limit
               memory=memory, user_message=user_text if user_text != masked_question else None)
     if pii_found:
         trace.log("guardrail", kind="pii", where="input", found=dict(pii_found))
+    seen_refs: set[str] = set(REF.findall(json.dumps(history, ensure_ascii=False)))   # cited in this conversation before
+    takeover = injection.match_input(masked_question)
+    if takeover:                            # step 3.2: checked in code, before the model sees anything
+        trace.log("guardrail", kind="injection", where="input", rules=takeover, action="blocked")
+        answer = injection.blocked_answer(question)
+        trace.log("stop", stop_reason=BLOCKED, complete=False, answer=answer, model_answer=None, receipt=None,
+                  **budget.usage())
+        return AgentResult(answer, BLOCKED, False, budget.usage(), [], str(trace.path) if trace.path else None,
+                           trace.run_id)
     if prefetch and PREFETCH_TOOL in tools.tools:
         found = await _prefetch(masked_question, prefetch, tools, limits, budget, trace)
         if found is not None:                   # relevant passages: the model gets them as its own search_corpus call
             call_id, args, out = found
             await emit("tool_start", {"step": 0, "name": PREFETCH_TOOL})
-            out.content = await asyncio.to_thread(_mask_result, PREFETCH_TOOL, out.content)
             messages.append({"role": "assistant", "content": None, "tool_calls": [
                 {"id": call_id, "type": "function", "function": {"name": PREFETCH_TOOL, "arguments": args}}]})
             messages.append({"role": "tool", "tool_call_id": call_id, "content": out.content})
             calls.append({"step": 0, "name": PREFETCH_TOOL, "args": out.args, "ok": True, "error_kind": None,
                           "attempts": out.attempts, "confirmed": None, "prefetch": True})
             observations.append((PREFETCH_TOOL, out.content))
+            seen_refs.update(_refs_of(out.content))
             done_calls.add(_call_key(PREFETCH_TOOL, out.args))
             await emit("tool", {"step": 0, "name": PREFETCH_TOOL, "ok": True, "error_kind": None})
 
@@ -315,7 +358,10 @@ async def arun_agent(question: str, model: ChatModel, tools: ToolRegistry, limit
         if res.error:
             return finish(MODEL_ERROR, _partial(MODEL_ERROR, last_text, observations))
         if not res.tool_calls:
-            return finish(ANSWERED, (res.content or "").strip())
+            answer, bad = check_citations((res.content or "").strip(), seen_refs)
+            if bad:
+                trace.log("guardrail", kind="citation", where="output", refs=bad, action="removed")
+            return finish(ANSWERED, answer)
         last_text = res.content or last_text
         messages.append(res.assistant_message())
         # Every tool call of the step gets a result (the API rejects a conversation with an unanswered call), even when the
@@ -357,7 +403,9 @@ async def arun_agent(question: str, model: ChatModel, tools: ToolRegistry, limit
                                               time_left_s=left)
                 if out.ok and key is not None:
                     done_calls.add(key)
-            out.content = await asyncio.to_thread(_mask_result, call.name, out.content)   # a document, the TMS: masked
+            out.content = await _guard_result(call.name, out.content, trace, step)   # masked, instructions removed
+            if out.ok:
+                seen_refs.update(_refs_of(out.content))
             calls.append({"step": step, "name": call.name, "args": out.args, "ok": out.ok, "error_kind": out.error_kind,
                           "attempts": out.attempts, "confirmed": confirmed})
             if tool is not None and tool.side_effect and out.attempts > 0:      # it ran: something may have changed
