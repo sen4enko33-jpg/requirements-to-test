@@ -14,6 +14,7 @@ The model is a dependency (get_model): the tests replace it with a scripted one 
 they never call the network."""
 from __future__ import annotations
 
+import asyncio
 import hmac
 import logging
 from contextlib import asynccontextmanager
@@ -23,6 +24,7 @@ from fastapi import BackgroundTasks, Depends, FastAPI, Header, Path, Request, Re
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from . import logs
 from .jobs import run_job
 from .limits import LimitExceeded, LimitsUnavailable
 from .runtime import Runtime, answer, build_runtime
@@ -47,6 +49,7 @@ def create_app(settings: Settings | None = None,
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        logs.install()                                   # the server log is masked too (api/logs.py, step 3.1)
         s = settings or Settings.from_env()
         if not s.api_keys:
             raise RuntimeError("API_KEYS is empty: no client could call the API (see .env.example)")
@@ -140,7 +143,8 @@ def create_app(settings: Settings | None = None,
         if n > 1:                                   # rate_limited counted one already
             request.state.rate = await rt.limiter.hit(client_id, n - 1)
         reservation = await rt.limiter.reserve(client_id, n)
-        job = await rt.jobs.create(client_id, body.questions)
+        questions = [(await asyncio.to_thread(logs.pii.mask, q))[0] for q in body.questions]   # Redis gets the masks
+        job = await rt.jobs.create(client_id, questions)
 
         async def ask(question: str) -> AskResponse:
             return await answer(rt, model, question, client_id)

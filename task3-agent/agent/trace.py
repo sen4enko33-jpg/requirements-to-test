@@ -1,7 +1,12 @@
 """Trace of one request: every event (start, model call, tool call, stop) is one JSON line.
 
 The file is written line by line, so a crash still leaves the steps before it. Tests and evaluations read the trace to
-check what the agent did (which tools, how many steps, why it stopped), not only the text of the answer."""
+check what the agent did (which tools, how many steps, why it stopped), not only the text of the answer.
+
+Every event passes the precise PII rules before it is kept or written (agent/pii.py, mask_patterns): phones, tax
+numbers, e-mails, cards, IBANs and SSNs never reach the trace, whatever part of the request carried them. Names are
+masked earlier, where a person's text enters the agent (agent/loop.py), because the name detector is too noisy for the
+documents the trace also holds."""
 from __future__ import annotations
 
 import json
@@ -9,6 +14,8 @@ import time
 import uuid
 from datetime import datetime
 from pathlib import Path
+
+from .pii import mask_obj
 
 
 class Trace:
@@ -22,7 +29,8 @@ class Trace:
             self.path = Path(directory) / f"{self.run_id}.jsonl"
 
     def log(self, event: str, **data) -> dict:
-        rec = {"run_id": self.run_id, "t": round(time.monotonic() - self._t0, 3), "event": event, **data}
+        rec = mask_obj({"run_id": self.run_id, "t": round(time.monotonic() - self._t0, 3), "event": event, **data},
+                       full=False)
         self.events.append(rec)
         if self.path is not None:
             with self.path.open("a", encoding="utf-8") as f:

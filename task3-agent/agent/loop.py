@@ -15,11 +15,13 @@ import asyncio
 import inspect
 import json
 import re
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Awaitable, Callable
 
 from tools.registry import ToolOutcome, ToolRegistry
 
+from . import pii
 from .confirm import Confirmer, deny_all
 from .memory import with_corrections
 from .limits import ANSWERED, LIMIT_REASONS, MODEL_ERROR, Budget, Limits
@@ -192,6 +194,15 @@ async def _prefetch(question: str, k: int, tools: ToolRegistry, limits: Limits, 
     return None
 
 
+CORPUS_TOOLS = {"search_corpus", "get_passage", "list_documents"}
+
+
+def _mask_result(tool: str, content: str) -> str:
+    """The public documents get only the precise rules (a name detector would mask roles and section numbers there,
+    agent/pii.py); the results of every other tool (the TMS: private data) get the full masking."""
+    return pii.mask_patterns(content)[0] if tool in CORPUS_TOOLS else pii.mask_text(content)
+
+
 def _streams(model) -> bool:
     """The model can pass its text piece by piece (OpenAIChat.chat has on_delta; the scripted models of the tests do not)."""
     try:
@@ -233,9 +244,17 @@ async def arun_agent(question: str, model: ChatModel, tools: ToolRegistry, limit
     confirm = confirm or deny_all
     declined = False                        # after one "no" no further side effect runs in this request
     budget = Budget(limits, clock) if clock else Budget(limits)
+    # Personal data (task 4, step 3.1): what a person wrote reaches the model and the trace only masked (agent/pii.py)
+    pii_found = Counter()
+
+    def mask_input():                       # spaCy is CPU work: in a thread, not on the event loop of the API
+        return (pii.mask_obj(question, pii_found), pii.mask_obj(memory or []), pii.mask_obj(memory_block, pii_found),
+                pii.mask_obj(history or [], pii_found))
+
+    masked_question, memory, memory_block, history = await asyncio.to_thread(mask_input)
     system = f"{system_prompt}\n\n{memory_block}" if memory_block else system_prompt
-    user_text = with_corrections(question, memory or [])     # a /fix of the same question goes next to it
-    messages = [{"role": "system", "content": system}, *(history or []), {"role": "user", "content": user_text}]
+    user_text = with_corrections(masked_question, memory)     # a /fix of the same question goes next to it
+    messages = [{"role": "system", "content": system}, *history, {"role": "user", "content": user_text}]
     schemas = tools.schemas()
     calls: list[dict] = []
     changes: list[dict] = []                # side-effect tools that ran (for the receipt)
@@ -245,14 +264,17 @@ async def arun_agent(question: str, model: ChatModel, tools: ToolRegistry, limit
     # prefetch the model repeated the identical search up to 7 times and ran out of tokens). A FAILED call may be
     # repeated: a retry after a fault is legitimate.
     done_calls: set[tuple[str, str]] = set()
-    trace.log("start", question=question, model=getattr(model, "name", "?"), tools=[s["function"]["name"] for s in schemas],
+    trace.log("start", question=masked_question, model=getattr(model, "name", "?"), tools=[s["function"]["name"] for s in schemas],
               tool_versions={t.name: t.version for t in tools.tools.values() if t.version}, limits=vars(limits),
-              memory=memory or [], user_message=user_text if user_text != question else None)
+              memory=memory, user_message=user_text if user_text != masked_question else None)
+    if pii_found:
+        trace.log("guardrail", kind="pii", where="input", found=dict(pii_found))
     if prefetch and PREFETCH_TOOL in tools.tools:
-        found = await _prefetch(question, prefetch, tools, limits, budget, trace)
+        found = await _prefetch(masked_question, prefetch, tools, limits, budget, trace)
         if found is not None:                   # relevant passages: the model gets them as its own search_corpus call
             call_id, args, out = found
             await emit("tool_start", {"step": 0, "name": PREFETCH_TOOL})
+            out.content = await asyncio.to_thread(_mask_result, PREFETCH_TOOL, out.content)
             messages.append({"role": "assistant", "content": None, "tool_calls": [
                 {"id": call_id, "type": "function", "function": {"name": PREFETCH_TOOL, "arguments": args}}]})
             messages.append({"role": "tool", "tool_call_id": call_id, "content": out.content})
@@ -335,6 +357,7 @@ async def arun_agent(question: str, model: ChatModel, tools: ToolRegistry, limit
                                               time_left_s=left)
                 if out.ok and key is not None:
                     done_calls.add(key)
+            out.content = await asyncio.to_thread(_mask_result, call.name, out.content)   # a document, the TMS: masked
             calls.append({"step": step, "name": call.name, "args": out.args, "ok": out.ok, "error_kind": out.error_kind,
                           "attempts": out.attempts, "confirmed": confirmed})
             if tool is not None and tool.side_effect and out.attempts > 0:      # it ran: something may have changed

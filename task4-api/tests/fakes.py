@@ -42,7 +42,8 @@ def light_build(trace_dir, redis=None, retriever=None, limiter=None, jobs=None):
         corpus = Corpus(chunks=CHUNKS, documents=DOCS, retriever=retriever or FakeRetriever())
         lim = limiter() if limiter else Limiter(fake_redis(fakeredis.FakeServer())(), per_minute=10_000, daily_usd=100.0,
                                                 reserve_usd=0.02)
-        return Runtime(load_config(), corpus, "system prompt", Limits(max_steps=5, request_timeout_s=30, tool_timeout_s=5),
+        cfg = {**load_config(), "prefetch": {"enabled": False}}   # the scripted models expect only their own calls
+        return Runtime(cfg, corpus, "system prompt", Limits(max_steps=5, request_timeout_s=30, tool_timeout_s=5),
                        Path(trace_dir), model=None, tms=None, mcp=None,
                        cache=AnswerCache(redis() if redis else None, 600), limiter=lim,
                        jobs=jobs(lim) if jobs else JobStore(lim.redis))

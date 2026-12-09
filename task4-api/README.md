@@ -221,6 +221,25 @@ benchmark keeps the machine awake with `caffeinate`). Results: `REPORT.md` (late
 the model from the cost the provider reported, the local embedding and reranker as CPU time (with what a hosted API
 would charge for them), the judge (not per request). Prices: `bench/prices.yaml`, with the date they were checked.
 
+## Personal data (step 3.1)
+
+Personal data is masked before the model and before anything is written (`task3-agent/agent/pii.py`): a value becomes
+`[PERSON]`, `[EMAIL]`, `[PHONE]`, `[CARD]`, `[IBAN]`, `[SSN]` or `[IPN]`, and the original is never kept.
+
+| where | how |
+|---|---|
+| the question (API entry: `/v1/ask`, `/v1/ask/stream`, `/v1/jobs`) | full: our rules + Presidio with spaCy NER (en `en_core_web_md`, uk `uk_core_news_sm`). From here on the cache key, the jobs in Redis, the trace and the model see only masks |
+| the history and the memory of the user; results of the TMS tools | full (a JSON result value by value) |
+| results of the corpus tools (public documents) | rules only: the NER would mask roles ("Seller") and section numbers ("3.2.3.1" as an IP) |
+| every trace event; every line of the server log (`api/logs.py`) | rules only, as a second net (in a log the name detector took `API_KEYS` for a person) |
+
+Our rules (Presidio does not know Ukrainian data): a Ukrainian phone in local form (`067 123 45 67`, `380...`), any
+`+<country>` number, the tax number ІПН / РНОКПП (10 digits, control digit checked), IBAN of any country (mod 97),
+cards (Luhn), US SSN, e-mail. A text with Cyrillic letters is analysed by both models (a Latin name in a Ukrainian
+question). IP addresses are not masked: in requirements they cannot be told from section numbers. Masking takes
+~3 ms per question; the models load once at start (~1.4 s). Each request with personal data has a `guardrail` event
+in its trace with the counts (no values). Tests: `task3-agent/tests/test_pii.py`, `tests/test_pii_api.py`.
+
 ## How it works
 
 - **Async**: the agent loop of task 3 is a coroutine (`arun_agent`) on `AsyncOpenAI`; the tools (Chroma, SQLite, the

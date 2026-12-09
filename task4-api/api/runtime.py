@@ -26,6 +26,7 @@ from .settings import Settings, import_task3
 TASK3 = import_task3()
 log = logging.getLogger("api")
 
+from agent import pii  # noqa: E402
 from agent.confirm import deny_all  # noqa: E402
 from agent.limits import Limits  # noqa: E402
 from agent.llm import make_model  # noqa: E402
@@ -117,6 +118,7 @@ async def build_runtime(settings: Settings) -> Runtime:
                          max_retries=0)                               # one client for the whole server
     corpus = Corpus()
     await asyncio.to_thread(corpus.warm_up)                           # search models load now, not in the first request
+    await asyncio.to_thread(pii.analyzer)                             # the PII detector (spaCy models) too
     tms = Tms()
     mcp = await asyncio.to_thread(open_server, cfg, "tms", tms.path)
     redis = await connect_redis(settings.redis_url)
@@ -156,11 +158,16 @@ def to_response(result: AgentResult, rt: Runtime, model, **extra) -> AskResponse
 
 async def answer(rt: Runtime, model, question: str, client_id: str, on_event=None) -> AskResponse:
     """One question of one client, through the cache: a stored answer is returned without a model call; a new answer is
-    stored when api/cache.py allows it. Every request has its trace, a cache hit too (event cache, hit true)."""
+    stored when api/cache.py allows it. Every request has its trace, a cache hit too (event cache, hit true).
+    The question is masked first (agent/pii.py, step 3.1): from here on the cache key, the jobs in Redis, the trace, the
+    log and the model see only the masks."""
+    question, found = await asyncio.to_thread(pii.mask, question)    # spaCy is CPU work: not on the event loop
     trace = Trace(rt.trace_dir)
     session = Session(run_id=trace.run_id, request=question)
     tools = rt.tools(session)
     trace.log("api", client_id=client_id, prompt_version=rt.prompt_version, stream=on_event is not None)
+    if found:
+        trace.log("guardrail", kind="pii", where="api", found=dict(found))
     use_cache = rt.cache.redis is not None and may_use_cache(question)
     key = cache_key(question, rt.fingerprint(tools, model)) if use_cache else None
     if key is not None:
