@@ -9,6 +9,7 @@
   CACHE_TTL_S       how long a cached answer lives (default 86400 = 24 h); 0 = no cache (the benchmark)
   RATE_LIMIT_PER_MINUTE  requests per minute per API key (default 20)
   DAILY_BUDGET_USD  money per API key per UTC day (default 1.0)
+  CHANGE_TTL_S      how long a proposed change waits for the person's approval (default 900 = 15 min)
 """
 from __future__ import annotations
 
@@ -63,6 +64,7 @@ class Settings:
     cache_ttl_s: int = 86400
     rate_per_minute: int = 20
     daily_budget_usd: float = 1.0
+    change_ttl_s: int = 900
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -74,4 +76,5 @@ class Settings:
                    redis_url=os.environ.get("REDIS_URL", "redis://localhost:6379/0"),
                    cache_ttl_s=int(os.environ.get("CACHE_TTL_S", 86400)),
                    rate_per_minute=int(os.environ.get("RATE_LIMIT_PER_MINUTE", 20)),
-                   daily_budget_usd=float(os.environ.get("DAILY_BUDGET_USD", 1.0)))
+                   daily_budget_usd=float(os.environ.get("DAILY_BUDGET_USD", 1.0)),
+                   change_ttl_s=int(os.environ.get("CHANGE_TTL_S", 900)))

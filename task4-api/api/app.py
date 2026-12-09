@@ -4,6 +4,9 @@
   POST /v1/ask/stream  the same question -> Server-Sent Events while the agent works, `done` = AskResponse (api/sse.py)
   POST /v1/jobs        {"questions": [...]} -> 202 + job_id; answered in the background (api/jobs.py)
   GET  /v1/jobs/{id}   the state of a job and its answers
+  GET  /v1/changes/{id}          a change the agent proposed (pending_changes of an answer), as it will run
+  POST /v1/changes/{id}/approve  the person approves: the code runs exactly the stored arguments (api/changes.py)
+  POST /v1/changes/{id}/reject   the person refuses: the change is dropped, nothing is written
   GET  /health         is the server ready (no key needed)
 
 Every /v1 request needs the header X-API-Key (settings: API_KEYS) and is counted against the limits of its key
@@ -24,11 +27,12 @@ from fastapi import BackgroundTasks, Depends, FastAPI, Header, Path, Request, Re
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from . import logs
+from . import changes, logs
 from .jobs import run_job
 from .limits import LimitExceeded, LimitsUnavailable
 from .runtime import Runtime, answer, build_runtime
-from .schemas import AskRequest, AskResponse, ErrorResponse, JobAccepted, JobRequest, JobStatus
+from .schemas import (AskRequest, AskResponse, ChangeResult, ErrorResponse, JobAccepted, JobRequest, JobStatus,
+                      PendingChange)
 from .settings import Settings
 from .sse import event_stream
 
@@ -40,6 +44,10 @@ class Unauthorized(Exception):
 
 
 class NotFound(Exception):
+    pass
+
+
+class ChangesUnavailable(Exception):
     pass
 
 
@@ -84,6 +92,12 @@ def create_app(settings: Settings | None = None,
     async def _no_limits(request: Request, exc: LimitsUnavailable):
         return JSONResponse(status_code=503, content={"error": "limits_unavailable",
                                                       "detail": "the limits of API keys cannot be checked now; try later"},
+                            headers={"Retry-After": "30"})
+
+    @app.exception_handler(ChangesUnavailable)
+    async def _no_changes(request: Request, exc: ChangesUnavailable):
+        return JSONResponse(status_code=503, content={"error": "changes_unavailable",
+                                                      "detail": "proposed changes are kept in Redis, which is not available"},
                             headers={"Retry-After": "30"})
 
     @app.exception_handler(NotFound)
@@ -167,6 +181,45 @@ def create_app(settings: Settings | None = None,
         if job is None or job.get("client_id") != client_id:
             raise NotFound("no such job for this API key (jobs are kept 7 days)")
         return JobStatus(**{k: v for k, v in job.items() if k != "client_id"})
+
+    NO_CHANGE = "no such change for this API key (unknown, expired, already approved or rejected)"
+    CHANGE_ID = Path(pattern=changes.ID_PATTERN)
+
+    def _store(rt: Runtime) -> changes.ChangeStore:
+        if rt.changes.redis is None:
+            raise ChangesUnavailable()                 # 503: without Redis no change was ever stored
+        return rt.changes
+
+    @app.get("/v1/changes/{change_id}", response_model=PendingChange,
+             responses={404: {"model": ErrorResponse}, 503: {"model": ErrorResponse}})
+    async def get_change(change_id: str = CHANGE_ID, client_id: str = Depends(require_client),
+                         rt: Runtime = Depends(get_runtime)) -> PendingChange:
+        rec = await _store(rt).get(change_id, client_id)
+        if rec is None:
+            raise NotFound(NO_CHANGE)
+        return PendingChange(**changes.public(rec))
+
+    @app.post("/v1/changes/{change_id}/approve", response_model=ChangeResult,
+              responses={404: {"model": ErrorResponse}, 429: {"model": ErrorResponse}, 503: {"model": ErrorResponse}})
+    async def approve_change(request: Request, response: Response, change_id: str = CHANGE_ID,
+                             client_id: str = Depends(rate_limited), rt: Runtime = Depends(get_runtime)) -> ChangeResult:
+        """Runs the change exactly as stored, without the model. Once: a second approval is 404. No model call, so the
+        budget is not touched; the request counts against the rate of the key."""
+        rec = await _store(rt).take(change_id, client_id)
+        if rec is None:
+            raise NotFound(NO_CHANGE)
+        response.headers.update(_rate_headers(request))
+        return ChangeResult(**await changes.execute(rt, rec, client_id))
+
+    @app.post("/v1/changes/{change_id}/reject", response_model=ChangeResult,
+              responses={404: {"model": ErrorResponse}, 503: {"model": ErrorResponse}})
+    async def reject_change(change_id: str = CHANGE_ID, client_id: str = Depends(require_client),
+                            rt: Runtime = Depends(get_runtime)) -> ChangeResult:
+        rec = await _store(rt).take(change_id, client_id)
+        if rec is None:
+            raise NotFound(NO_CHANGE)
+        log.info("change %s... rejected by %s", change_id[:8], client_id)
+        return ChangeResult(change_id=change_id, status="rejected", tool=rec["tool"])
 
     return app
 

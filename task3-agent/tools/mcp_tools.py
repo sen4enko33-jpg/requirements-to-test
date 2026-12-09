@@ -52,10 +52,21 @@ class McpError(RuntimeError):
     """The connection to an MCP server could not be opened."""
 
 
+# Least privilege (task 4, step 3.3): the server gets only what a Python process needs to start, never the whole
+# environment of the agent. Before, it inherited OPENROUTER_API_KEY (the model key) and API_KEYS (the keys of the API's
+# clients): a bug or a prompt-driven misuse in the server could have read them. It needs neither.
+SERVER_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "TEMP", "TMP", "SYSTEMROOT", "PYTHONPATH",
+              "PYTHONIOENCODING", "VIRTUAL_ENV")
+
+
+def server_env() -> dict[str, str]:
+    return {k: os.environ[k] for k in SERVER_ENV if k in os.environ}
+
+
 def stdio_params(cfg: dict, db: str | Path | None = None) -> StdioServerParameters:
     """The command that starts a server of this repository (config.yaml, section mcp) with the agent's own interpreter.
     db: the TMS file the agent uses, so that the server reads the same rows."""
-    env = {**os.environ, **{k: str(v) for k, v in (cfg.get("env") or {}).items()}}   # PATH, HOME, ... + the server's own
+    env = {**server_env(), **{k: str(v) for k, v in (cfg.get("env") or {}).items()}}   # the server's own on top
     if db is not None:
         env["TMS_DB"] = str(db)
     return StdioServerParameters(command=sys.executable, args=["-m", cfg["module"]], env=env, cwd=str(ROOT))

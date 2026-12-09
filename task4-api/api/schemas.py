@@ -50,6 +50,16 @@ class ToolCallInfo(BaseModel):
     error_kind: str | None = None
 
 
+class PendingChange(BaseModel):
+    change_id: str = Field(description="Secret id of the change: single use, only for the API key that proposed it.")
+    tool: str
+    args: dict = Field(description="Exactly what will be run on approval.")
+    preview: str
+    expires_at: str
+    approve_url: str
+    reject_url: str
+
+
 class AskResponse(BaseModel):
     answer: str
     complete: bool = Field(description="False when a limit or a model error stopped the agent: the answer is partial.")
@@ -61,6 +71,9 @@ class AskResponse(BaseModel):
     model: str
     cached: bool = Field(False, description="True: the answer came from the cache; usage is then zero (nothing was spent).")
     cached_run_id: str | None = Field(None, description="For a cached answer: the run id of the request that made it.")
+    pending_changes: list[PendingChange] = Field(default_factory=list, description=(
+        "Changes the agent proposed: nothing has changed yet. POST approve_url runs exactly these arguments; "
+        "reject_url drops the change; unapproved changes expire."))
 
 
 JobState = Literal["queued", "running", "done", "interrupted"]
@@ -94,8 +107,21 @@ class JobStatus(BaseModel):
     items: list[JobItem]
 
 
+class ChangeResult(BaseModel):
+    change_id: str
+    status: Literal["done", "duplicate", "failed", "unknown", "rejected"] = Field(description=(
+        "done: written; duplicate: the same test case existed, nothing written; failed: did not run; unknown: it ran "
+        "and failed, check the TMS before trying again; rejected: dropped, nothing written"))
+    tool: str
+    result: dict | None = None
+    error_kind: str | None = None
+    error: str | None = None
+    receipt: str | None = Field(None, description="What changed, written by the code.")
+    run_id: str | None = Field(None, description="Id of the trace of the approval.")
+
+
 class ErrorResponse(BaseModel):
     error: Literal["unauthorized", "validation_error", "rate_limited", "budget_exceeded", "limits_unavailable",
-                   "not_found", "internal_error"]
+                   "not_found", "changes_unavailable", "internal_error"]
     detail: str | list
     retry_after_s: int | None = None

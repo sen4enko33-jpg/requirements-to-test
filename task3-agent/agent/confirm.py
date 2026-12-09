@@ -14,8 +14,12 @@ from typing import Callable, Protocol
 @dataclass
 class Decision:
     approved: bool
-    by: str                 # who decided: user | default | script
+    by: str                 # who decided: user | default | script | api
     note: str = ""
+    # Not decided yet (task 4, step 3.3): the API stored the change for the person, who approves it with a separate
+    # request; the code then runs exactly these arguments without the model. {change_id, expires_at, ...}; the tool does
+    # not run now, the model is told that the change waits for the person.
+    pending: dict | None = None
 
 
 class Confirmer(Protocol):

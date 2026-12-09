@@ -18,6 +18,10 @@ from pathlib import Path
 from .pii import mask_obj
 
 
+# fields made by the code (ids of runs, calls, changes): masking them could only break the links between traces
+IDS = ("call_id", "proposed_in", "cached_run_id", "change_id", "step")
+
+
 class Trace:
     def __init__(self, directory: str | Path | None = None, run_id: str | None = None):
         self.run_id = run_id or datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
@@ -29,8 +33,9 @@ class Trace:
             self.path = Path(directory) / f"{self.run_id}.jsonl"
 
     def log(self, event: str, **data) -> dict:
-        rec = mask_obj({"run_id": self.run_id, "t": round(time.monotonic() - self._t0, 3), "event": event, **data},
-                       full=False)
+        ids = {k: data.pop(k) for k in IDS if k in data}             # written by our code: never personal data
+        rec = {"run_id": self.run_id, "t": round(time.monotonic() - self._t0, 3), "event": event, **ids,
+               **mask_obj(data, full=False)}
         self.events.append(rec)
         if self.path is not None:
             with self.path.open("a", encoding="utf-8") as f:

@@ -18,9 +18,10 @@ from typing import Any
 import yaml
 
 from .cache import AnswerCache, cache_key, cacheable, may_use_cache, sha
+from .changes import ApiConfirmer, ChangeStore, public
 from .jobs import JobStore
 from .limits import Limiter
-from .schemas import AskResponse, ToolCallInfo, Usage
+from .schemas import AskResponse, PendingChange, ToolCallInfo, Usage
 from .settings import Settings, import_task3
 
 TASK3 = import_task3()
@@ -61,6 +62,8 @@ class Runtime:
     cache: AnswerCache = field(default_factory=lambda: AnswerCache(None))
     limiter: Limiter = field(default_factory=lambda: Limiter(None))   # no Redis: limited requests get 503
     jobs: JobStore = field(default_factory=lambda: JobStore(None))    # background jobs (api/jobs.py); no Redis: 503
+    changes: ChangeStore = field(default_factory=lambda: ChangeStore(None))   # proposed changes (api/changes.py)
+    ticket_store: Any = None              # where create_test_ticket writes; None = the TMS MCP server (tests: a local Tms)
     closers: list = field(default_factory=list)
 
     @property
@@ -94,7 +97,7 @@ class Runtime:
         hidden = (self.cfg.get("mcp", {}).get("tms") or {}).get("hidden", ())
         return build_registry(self.cfg, self.corpus, self.tms, session, quiet=True,
                               extra_tools=mcp_tools(self.mcp, hidden) if self.mcp else [],
-                              ticket_store=McpTmsStore(self.mcp))
+                              ticket_store=self.ticket_store or McpTmsStore(self.mcp))
 
     async def close(self) -> None:
         for close in reversed(self.closers):
@@ -127,6 +130,7 @@ async def build_runtime(settings: Settings) -> Runtime:
                  cache=AnswerCache(redis, settings.cache_ttl_s))
     rt.limiter = Limiter(redis, settings.rate_per_minute, settings.daily_budget_usd, rt.limits.max_cost_usd)
     rt.jobs = JobStore(redis)
+    rt.changes = ChangeStore(redis, settings.change_ttl_s)
     await asyncio.to_thread(lambda: rt.corpus_version)                # hash the passages once, before the first request
     rt.closers = [client.close, tms.close] + ([lambda: asyncio.to_thread(mcp.close)] if mcp else []) + (
         [redis.aclose] if redis is not None else [])
@@ -153,7 +157,8 @@ def to_response(result: AgentResult, rt: Runtime, model, **extra) -> AskResponse
         usage=Usage(steps=u["steps"], tool_calls=u["tool_calls"], tokens_in=u["tokens_in"], tokens_out=u["tokens_out"],
                     cost_usd=u["cost_usd"], elapsed_s=u["elapsed_s"]),
         tool_calls=[ToolCallInfo(name=c["name"], ok=c["ok"], error_kind=c["error_kind"]) for c in result.tool_calls],
-        run_id=result.run_id, prompt_version=rt.prompt_version, model=getattr(model, "name", "?"), **extra)
+        run_id=result.run_id, prompt_version=rt.prompt_version, model=getattr(model, "name", "?"),
+        pending_changes=[PendingChange(**public(p)) for p in result.pending], **extra)
 
 
 async def answer(rt: Runtime, model, question: str, client_id: str, on_event=None) -> AskResponse:
@@ -195,7 +200,8 @@ async def answer(rt: Runtime, model, question: str, client_id: str, on_event=Non
 
 async def run_question(rt: Runtime, model, question: str, client_id: str, on_event=None, trace: Trace | None = None,
                        session: Session | None = None, tools: ToolRegistry | None = None) -> tuple[AgentResult, Trace]:
-    """The agent for one question. Changes are declined (deny_all): a person confirming them through the API is step 3.
+    """The agent for one question. A change is not run: it is stored for the person, who approves it with a separate
+    request (api/changes.py, step 3.3); without Redis it cannot be stored and is declined (deny_all).
     on_event: the events of the agent (agent/loop.py) for the SSE stream; the first one is `start` with the run id.
     A request cancelled from outside (the client of a stream went away) ends its trace with stop_reason cancelled.
     trace, session, tools: given by answer() (which already logged the request); None = made here."""
@@ -207,9 +213,11 @@ async def run_question(rt: Runtime, model, question: str, client_id: str, on_eve
     if on_event is not None:
         await on_event("start", {"run_id": trace.run_id, "model": getattr(model, "name", "?"),
                                  "prompt_version": rt.prompt_version, "cached": False})
+    confirm = (ApiConfirmer(rt.changes, client_id, question, trace.run_id) if rt.changes.redis is not None
+               else deny_all)
     try:
         result = await arun_agent(question, model, tools, rt.limits, rt.system_prompt, trace,
-                                  confirm=deny_all, on_event=on_event, prefetch=rt.prefetch_k)
+                                  confirm=confirm, on_event=on_event, prefetch=rt.prefetch_k)
     except asyncio.CancelledError:
         trace.log("stop", stop_reason="cancelled", complete=False, answer=None)
         raise

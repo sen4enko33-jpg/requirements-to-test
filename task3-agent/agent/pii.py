@@ -63,7 +63,11 @@ def ipn_ok(s: str) -> bool:
 # (label, pattern, check); the order is the priority when two overlap: an IBAN or a card holds runs of digits
 RULES = (
     ("IBAN", re.compile(r"\b[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]){11,30}\b"), iban_ok),
-    ("CARD", re.compile(r"(?<![\d.,])\d(?:[ -]?\d){12,18}(?![\d.,]\d)"), luhn_ok),
+    # the formats of cards only: 13-19 digits in one run, groups of four (4-4-4-1..7) or Amex 4-6-5, one separator.
+    # "Any 13-19 digits with spaces or dashes" took the run id of a trace (20261209-105741-...) for a card whenever
+    # its 14 digits passed Luhn, about one run in ten (step 3.3)
+    ("CARD", re.compile(r"(?<![\d.,-])(?:\d{13,19}|\d{4}([ -])\d{4}\1\d{4}\1\d{1,7}|\d{4}([ -])\d{6}\2\d{4,5})"
+                        r"(?![\d.,]\d|-\w)"), luhn_ok),
     ("EMAIL", re.compile(r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}\b"), None),
     ("PHONE", re.compile(r"(?<![\w+])\+\d{1,3}[ -]?\(?\d{1,4}\)?(?:[ -]?\d){6,10}(?!\d)"), None),
     ("PHONE", re.compile(r"(?<![\w+])(?:3\s?8\s?)?\(?0[ ]?[3-9]\d\)?[ -]?\d{3}[ -]?\d{2}[ -]?\d{2}(?!\d)"), None),

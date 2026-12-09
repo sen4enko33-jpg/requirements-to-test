@@ -133,5 +133,13 @@ check("rules on JSON: an e-mail after an escaped newline is masked and the JSON 
       _j.loads(out)["results"][0]["text"] == "send the report to\n[EMAIL] now" and f["EMAIL"] == 1)
 check("rules on JSON with nothing to mask: the text is returned unchanged", pii.mask_patterns('{"a": "b"}')[0] == '{"a": "b"}')
 
+run_ids = [f"20261209-{h:02d}{m:02d}{x:02d}" for h in range(10, 12) for m in range(60) for x in range(0, 60, 7)]
+luhn_ids = [r for r in run_ids if pii.luhn_ok(r.replace("-", ""))]
+check(f"a run id of a trace is not a card, even when its digits pass Luhn ({len(luhn_ids)} such ids)",
+      luhn_ids and all(pii.mask_patterns(r + "-392e40")[0] == r + "-392e40" for r in luhn_ids))
+check("cards in their real formats: 4-4-4-4 with spaces or dashes, in one run, Amex 4-6-5",
+      all(pii.mask_patterns(c)[0] == "[CARD]" for c in ("4111 1111 1111 1111", "4111-1111-1111-1111", "4111111111111111",
+                                                         "3782 822463 10005")))
+
 print(f"\n{'FAILED: ' + str(len(FAILED)) if FAILED else 'all checks passed'}")
 sys.exit(1 if FAILED else 0)

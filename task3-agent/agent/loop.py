@@ -48,6 +48,7 @@ class AgentResult:
     tool_calls: list[dict] = field(default_factory=list)   # [{step, name, args, ok, error_kind}]
     trace_path: str | None = None
     run_id: str = ""
+    pending: list[dict] = field(default_factory=list)      # changes proposed to the person, not run (step 3.3)
 
 
 def _partial(reason: str, last_text: str | None, observations: list[tuple[str, str]]) -> str:
@@ -104,6 +105,24 @@ def receipt(changes: list[dict], question: str) -> str:
     return f"{head}:\n" + "\n".join(f"- {l}" for l in lines)
 
 
+def pending_note(pending: list[dict], question: str) -> str:
+    """The changes that wait for the person's approval, written by the code (step 3.3): the model's answer may say
+    "created" for a change that did not run yet."""
+    if not pending:
+        return ""
+    uk = bool(CYRILLIC.search(question or ""))
+    lines = []
+    for p in pending:
+        ref = (p.get("args") or {}).get("requirement_ref")
+        where = f" ({ref})" if ref else ""
+        lines.append(f"{p['tool']}{where}: зміна {p['change_id']}, діє до {p['expires_at']}" if uk else
+                     f"{p['tool']}{where}: change {p['change_id']}, valid until {p['expires_at']}")
+    head = ("Очікує вашого підтвердження (нічого ще не змінено; підтвердіть або відхиліть кожну зміну окремим запитом)"
+            if uk else "Waiting for your approval (nothing has changed yet; approve or reject each change with a "
+                       "separate request)")
+    return f"{head}:\n" + "\n".join(f"- {l}" for l in lines)
+
+
 TOOL_LIMIT = ("ERROR: limit: this request reached its limit of {n} tool calls, so this call was not run. Answer with what "
               "you have.")
 NOT_CONFIRMED = ("ERROR: not_confirmed: the user did not allow {tool}; nothing was changed. Do not call it again in this "
@@ -112,6 +131,10 @@ ALREADY_DECLINED = ("ERROR: not_confirmed: the user already declined a change in
                     "user was not asked again; nothing was changed. Tell the user that nothing was created.")
 BLOCKED = "blocked"         # the user's message tried to take over the agent (agent/injection.py): no model call
 REF = re.compile(r"\[([A-Za-z0-9_.-]+#\d{4})\]")      # a citation in an answer: [doc_id#0001]
+PENDING = ("PENDING: {tool} was NOT run. The change is stored and waits for the user, who approves or rejects it "
+           "outside this conversation; the code then runs exactly these arguments. Nothing has changed yet. Tell the user "
+           "the change is proposed and waits for their approval; do not say it was created, and do not call {tool} "
+           "again for it.")
 DUPLICATE = ("ERROR: duplicate_call: {tool} was already called with exactly these arguments in this request; its result is "
              "above. Do not repeat it: answer from what you have (say so if the documents do not cover the question) or "
              "call a tool with different arguments.")
@@ -212,10 +235,14 @@ def _mask_result(tool: str, content: str) -> str:
     return pii.mask_patterns(content)[0] if tool in CORPUS_TOOLS else pii.mask_text(content)
 
 
-async def _guard_result(tool: str, content: str, trace: Trace, step: int) -> str:
+async def _guard_result(tool: str, content: str, trace: Trace, step: int, ok: bool = True) -> str:
     """A tool result as the model will get it: personal data masked (step 3.1), paragraphs that give instructions to an
-    AI removed (step 3.2, agent/injection.py; a guardrail event names the rules, the text itself stays in no event)."""
+    AI removed (step 3.2, agent/injection.py; a guardrail event names the rules, the text itself stays in no event).
+    Only data is cleaned: an error (ok False) is written by our code ("do not call create_test_ticket again"), and the
+    rules took it for an instruction inside a document (found in step 3.3)."""
     content = await asyncio.to_thread(_mask_result, tool, content)
+    if not ok:
+        return content
     content, hits = injection.clean(content)
     if hits:
         trace.log("guardrail", kind="injection", where=f"tool:{tool}", step=step, rules=sorted(set(hits)), action="removed")
@@ -292,6 +319,7 @@ async def arun_agent(question: str, model: ChatModel, tools: ToolRegistry, limit
     schemas = tools.schemas()
     calls: list[dict] = []
     changes: list[dict] = []                # side-effect tools that ran (for the receipt)
+    pending: list[dict] = []                # side-effect calls stored for the person's approval (step 3.3)
     observations: list[tuple[str, str]] = []
     last_text: str | None = None
     # Calls that already ran successfully in this request. The same call again is not run (task 4, step 2.4: with the
@@ -330,13 +358,13 @@ async def arun_agent(question: str, model: ChatModel, tools: ToolRegistry, limit
     def finish(reason: str, answer: str) -> AgentResult:
         complete = reason == ANSWERED
         model_answer = answer
-        rec = receipt(changes, question)
+        rec = "\n\n".join(x for x in (receipt(changes, question), pending_note(pending, question)) if x)
         if rec:
             answer = f"{answer}\n\n{rec}" if answer else rec
         trace.log("stop", stop_reason=reason, complete=complete, answer=answer, model_answer=model_answer, receipt=rec or None,
                   **budget.usage())
         return AgentResult(answer, reason, complete, budget.usage(), calls,
-                           str(trace.path) if trace.path else None, trace.run_id)
+                           str(trace.path) if trace.path else None, trace.run_id, pending)
 
     while True:
         reason = budget.exceeded()
@@ -392,8 +420,13 @@ async def arun_agent(question: str, model: ChatModel, tools: ToolRegistry, limit
                     d = await _ask(confirm, call.name, args)
                     confirmed = d.approved
                     trace.log("confirm", step=step, call_id=call.id, name=call.name, args=args, approved=d.approved,
-                              by=d.by, note=d.note)
-                    if not d.approved:
+                              by=d.by, note=d.note, pending=(d.pending or {}).get("change_id"))
+                    if d.pending:
+                        pending.append({"tool": call.name, "args": args, **d.pending})
+                        out = ToolOutcome(False, PENDING.format(tool=call.name), "pending_confirmation", args)
+                        if key is not None:
+                            done_calls.add(key)         # the same proposal again is a duplicate, not a second change
+                    elif not d.approved:
                         declined = True
                         out = ToolOutcome(False, NOT_CONFIRMED.format(tool=call.name), "not_confirmed", args)
             if out is None:
@@ -403,7 +436,7 @@ async def arun_agent(question: str, model: ChatModel, tools: ToolRegistry, limit
                                               time_left_s=left)
                 if out.ok and key is not None:
                     done_calls.add(key)
-            out.content = await _guard_result(call.name, out.content, trace, step)   # masked, instructions removed
+            out.content = await _guard_result(call.name, out.content, trace, step, out.ok)   # masked, instructions removed
             if out.ok:
                 seen_refs.update(_refs_of(out.content))
             calls.append({"step": step, "name": call.name, "args": out.args, "ok": out.ok, "error_kind": out.error_kind,

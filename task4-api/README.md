@@ -67,6 +67,9 @@ The OpenAPI schema is at `/docs` and `/openapi.json`.
 | POST | `/v1/ask/stream` | the same question -> Server-Sent Events while the agent works (below) |
 | POST | `/v1/jobs` | `{"questions": [...]}` (1-20) -> **202** `{"job_id", "status", "status_url"}` + `Location`; answered in the background |
 | GET | `/v1/jobs/{job_id}` | `JobStatus`: `queued` / `running` / `done` / `interrupted`, progress, an `AskResponse` per question |
+| GET | `/v1/changes/{change_id}` | a change the agent proposed (`pending_changes` of an answer), exactly as it will run |
+| POST | `/v1/changes/{change_id}/approve` | the person approves: the code runs the stored arguments, no model -> `ChangeResult` with a receipt |
+| POST | `/v1/changes/{change_id}/reject` | the person refuses: the change is dropped, nothing is written |
 
 ### The stream (`/v1/ask/stream`)
 
@@ -240,6 +243,38 @@ question). IP addresses are not masked: in requirements they cannot be told from
 ~3 ms per question; the models load once at start (~1.4 s). Each request with personal data has a `guardrail` event
 in its trace with the counts (no values). Tests: `task3-agent/tests/test_pii.py`, `tests/test_pii_api.py`.
 
+## Changes: confirmed by a person (step 3.3)
+
+The agent can create a test case in the TMS, and only after a person approved exactly that call, in code
+(`api/changes.py`). Over HTTP nobody waits on the line for a y/N, so it takes two requests:
+
+```bash
+curl -s localhost:8040/v1/ask -H "X-API-Key: $KEY" -H 'Content-Type: application/json' \
+     -d '{"question": "Create a test case for the E-Store requirement on shipping methods"}'
+# -> "pending_changes": [{"change_id": "Xb3...", "args": {...}, "preview": "...", "approve_url": ..., "reject_url": ...}]
+curl -s -X POST localhost:8040/v1/changes/Xb3.../approve -H "X-API-Key: $KEY"
+# -> {"status": "done", "result": {"ticket": "TC-0001", ...}, "receipt": "Changes made in this request: ..."}
+```
+
+| rule | why |
+|---|---|
+| the checks of the tool run before anything is stored: the user's own message asks for a test case, the requirement was read in this request | nobody is asked to approve a change a document asked for, or one for an invented requirement |
+| `/v1/ask` stores the call and does **not** run it; the model gets `PENDING` (not the id); the answer ends with a note written by code | the model's "Done, created" cannot be taken for a change |
+| approve runs the **stored** arguments through the same tool, with no model call | nothing written after the proposal (by the model or a document) changes what runs |
+| the `change_id` is 24 random bytes, **single use** (Redis `GETDEL`: two approvals at once run once), lives `CHANGE_TTL_S` (15 min) | a leaked or old id is worth little |
+| it belongs to the API key that proposed it: another key gets **404**, as for an unknown id | one client cannot approve or even see another's changes |
+| the write keeps the idempotency key of task 3 (the request + the requirement) | approving two proposals of the same test case writes it once (`duplicate`) |
+| approve counts against the rate of the key (no model call, so no budget) | limits hold for every `/v1` request |
+
+The approval has its own trace (`confirm` by `api`, `tool`, `stop` with `stop_reason: approved`, `proposed_in` = the
+run id of the request that proposed it). Tests: `tests/test_changes_api.py`, `task3-agent/tests/test_pending.py`.
+
+**Least privilege.** The agent reaches the TMS only through the TMS MCP server, with the role and team of
+`task3-agent/config.yaml` (`writer` of `hr-policy-qa`, checked against `mcp_server/access.yaml`): it sees and writes
+only the rows of its team, and the server has no tool to update or delete a test case. The tool that writes directly (`create_test_case`) is hidden from the model. The server
+process gets only an allow-list of the environment (`PATH`, `HOME`, locale, temp dirs): before this step it inherited
+the whole environment of the API, `OPENROUTER_API_KEY` and `API_KEYS` included.
+
 ## How it works
 
 - **Async**: the agent loop of task 3 is a coroutine (`arun_agent`) on `AsyncOpenAI`; the tools (Chroma, SQLite, the
@@ -250,8 +285,8 @@ in its trace with the counts (no values). Tests: `task3-agent/tests/test_pii.py`
   this request saw), the tools bound to it, the trace (`traces/<run_id>.jsonl`, with the `client_id` of the key).
 - **API keys**: `API_KEYS=client_id:key,...`; a key has at least 16 characters and is compared in constant time.
   The placeholder of `.env.example` is refused, and the server does not start without keys.
-- **Changes are declined**: the API has no person to confirm a new test case yet, so `create_test_ticket` gets
-  `not_confirmed` and writes nothing (as task 3 without a terminal). Confirmation through the API is step 3.
+- **Changes wait for a person** (step 3.3, below): `create_test_ticket` never runs inside `/v1/ask`; without Redis
+  a change cannot be stored and is declined (`not_confirmed`), as in task 3 without a terminal.
 - The model is a FastAPI dependency (`get_model`): the tests replace it with `app.dependency_overrides`, so they never
   call the network.
 

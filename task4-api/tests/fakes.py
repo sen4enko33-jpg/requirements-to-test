@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from api.app import create_app, get_model
 from api.cache import AnswerCache
+from api.changes import ChangeStore
 from api.jobs import JobStore
 from api.limits import Limiter
 from api.runtime import Runtime, load_config
@@ -33,11 +34,13 @@ class FakeRetriever:
         return [{**CHUNKS[0], "score": 5.0}]
 
 
-def light_build(trace_dir, redis=None, retriever=None, limiter=None, jobs=None):
+def light_build(trace_dir, redis=None, retriever=None, limiter=None, jobs=None, changes_ttl=None, tms=None):
     """redis: a function that makes the Redis client of the cache, called inside the app's event loop (fake_redis(server));
     None = no cache. retriever: replaces the fake search. limiter: a function -> Limiter, called inside the loop;
     None = generous limits on a fakeredis of their own (the tests of other features never hit them).
-    jobs: a function(limiter) -> JobStore; None = jobs in the Redis of the limiter."""
+    jobs: a function(limiter) -> JobStore; None = jobs in the Redis of the limiter.
+    changes_ttl: proposed changes kept this long in the Redis of the limiter (step 3.3); None = no store, changes
+    declined. tms: where create_test_ticket writes (a local Tms)."""
     async def build(settings: Settings) -> Runtime:
         corpus = Corpus(chunks=CHUNKS, documents=DOCS, retriever=retriever or FakeRetriever())
         lim = limiter() if limiter else Limiter(fake_redis(fakeredis.FakeServer())(), per_minute=10_000, daily_usd=100.0,
@@ -46,7 +49,9 @@ def light_build(trace_dir, redis=None, retriever=None, limiter=None, jobs=None):
         return Runtime(cfg, corpus, "system prompt", Limits(max_steps=5, request_timeout_s=30, tool_timeout_s=5),
                        Path(trace_dir), model=None, tms=None, mcp=None,
                        cache=AnswerCache(redis() if redis else None, 600), limiter=lim,
-                       jobs=jobs(lim) if jobs else JobStore(lim.redis))
+                       jobs=jobs(lim) if jobs else JobStore(lim.redis),
+                       changes=ChangeStore(lim.redis, changes_ttl) if changes_ttl else ChangeStore(None),
+                       ticket_store=tms)
     return build
 
 
@@ -55,8 +60,8 @@ def fake_redis(server):
     return lambda: fakeredis.FakeAsyncRedis(server=server)
 
 
-def client_with(model, trace_dir, redis=None, retriever=None, limiter=None, jobs=None, **kw):
+def client_with(model, trace_dir, redis=None, retriever=None, limiter=None, jobs=None, changes_ttl=None, tms=None, **kw):
     app = create_app(Settings(api_keys={KEY: "qa-team", KEY2: "ci"}),
-                     build=light_build(trace_dir, redis, retriever, limiter, jobs))
+                     build=light_build(trace_dir, redis, retriever, limiter, jobs, changes_ttl, tms))
     app.dependency_overrides[get_model] = lambda: model
     return app, TestClient(app, **kw)
