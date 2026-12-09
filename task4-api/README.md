@@ -341,10 +341,14 @@ kinds, reasons and the `client_id` of a key; never a key, a question, an answer 
 | | `agent_jobs{state}`, `agent_http_requests_in_flight` | the queue of background jobs, requests being handled |
 | | `agent_changes_total{outcome}` | changes proposed, approved, rejected |
 
+The three latency metrics are histograms: Prometheus has them as `<name>_count` (number of calls), `<name>_sum`
+(seconds in all) and `<name>_bucket` (for quantiles), not under the bare name.
+
 The agent's metrics are read from its trace (`api/metrics.py`, `record_trace`), so a metric and the traces of the same
 requests cannot disagree. Some queries:
 
 ```
+mean model call, s           agent_model_call_duration_seconds_sum / agent_model_call_duration_seconds_count
 share of "I don't know"      sum(rate(agent_answers_total{dont_know="true"}[1h])) / sum(rate(agent_answers_total{stop_reason="answered"}[1h]))
 429 of the provider          sum(rate(agent_provider_errors_total{kind="http_429"}[5m])) / sum(rate(agent_model_calls_total[5m]))
 p95 of /v1/ask               histogram_quantile(0.95, sum by (le) (rate(agent_http_request_duration_seconds_bucket{route="/v1/ask"}[5m])))
