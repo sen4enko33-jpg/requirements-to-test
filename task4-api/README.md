@@ -8,9 +8,10 @@ client -> POST /v1/ask (X-API-Key) -> rate limit + daily budget (Redis) -> cache
 client -> POST /v1/jobs -> 202 job_id ... background: the same path per question ... GET /v1/jobs/{id} (state in Redis)
 ```
 
-Status: steps 1-3 of the case: the API (FastAPI endpoints, schemas, API keys, SSE stream, cache, rate limit and daily
+Status: steps 1-4 of the case: the API (FastAPI endpoints, schemas, API keys, SSE stream, cache, rate limit and daily
 budget in Redis, background jobs, Docker + compose, CI), cost and latency (step 2), guardrails (step 3: personal data,
-prompt injection, changes confirmed by a person, [threat model](#threat-model-step-34)). **Redis is required**: without it every `/v1` request gets 503 (the
+prompt injection, changes confirmed by a person, [threat model](#threat-model-step-34)), observability (step 4:
+[tracing](#tracing-step-41), [metrics](#metrics-step-42), [alerts](#alerts-step-43)). **Redis is required**: without it every `/v1` request gets 503 (the
 limits cannot be checked); compose starts it.
 
 ## Run (Docker, one command)
@@ -349,6 +350,47 @@ share of "I don't know"      sum(rate(agent_answers_total{dont_know="true"}[1h])
 p95 of /v1/ask               histogram_quantile(0.95, sum by (le) (rate(agent_http_request_duration_seconds_bucket{route="/v1/ask"}[5m])))
 budget used by a key         agent_budget_spent_usd / scalar(agent_budget_daily_usd)
 ```
+
+## Alerts (step 4.3)
+
+```bash
+docker compose --profile monitoring up -d --build     # + Prometheus (localhost:9090), Alertmanager (localhost:9093), alert-sink
+docker compose logs -f alert-sink                      # the notifications
+```
+
+Prometheus reads the metrics port of the API every 15 s and evaluates `monitoring/alerts.yml`; Alertmanager
+(`monitoring/alertmanager.yml`) sends every alert to the **on-call engineer of the API**. In this repository the
+receiver is `alert-sink`, which writes each notification to its log; in a real deployment the same route points to the
+team's channel (Slack, Telegram or PagerDuty, its URL or token from a secret file). A page that keeps firing is repeated
+every 4 h, a warning every 12 h; a resolved alert is sent too.
+
+| alert | condition | severity | what to do |
+|---|---|---|---|
+| `AgentProviderErrorsHigh` | more than 20 % of the model call attempts failed (429 of the provider, 5xx, timeout) for 5 min, with at least 5 calls in 5 min | page | `agent_provider_errors_total` by `kind`. `http_429`: OpenRouter credit or rate limit (openrouter.ai/activity), top up or lower the traffic; `5xx` / `timeout`: the provider's status page, and if it lasts switch the model in `task3-agent/config.yaml`. Users meanwhile get slow answers, then `model_error` answers |
+| `AgentDailyBudgetNearlyUsed` | an API key spent more than 80 % of `DAILY_BUDGET_USD` today | warning | find the traces of that `client_id` (the `api` event): a script in a loop, or real use? Raise the budget only for real use; at 100 % the key gets `429 budget_exceeded` until midnight UTC |
+| `AgentApiDown` | Prometheus cannot read the metrics of the API for 1 min | page | `docker compose ps`, `docker compose logs --tail 100 api` (a failed start says why: `API_KEYS`, `OPENROUTER_API_KEY`, Redis), `docker compose up -d api` |
+
+Every alert carries its `summary`, `action` and `runbook` (this section) in its annotations, so the notification itself
+says what to do.
+
+**It fires** (two checks):
+
+- `monitoring/alerts.test.yml`, the unit tests of the rules (`promtool test rules`, a job of CI): every alert fires on
+  its condition and stays silent below it (9 % of failed attempts, a key at 50 %, a pending alert inside its `for`).
+  Changing the threshold of `AgentProviderErrorsHigh` from 0.2 to 0.5 makes them fail.
+- End to end in Docker: the API container was stopped, and the notification reached the receiver; started again, the
+  alert resolved (the log of that run, 2026-12-09, UTC):
+
+```
+12:14:59 Prometheus target agent-api up=1; blocked answers seen by Prometheus: 1
+12:14:59 stopping the api container
+12:16:22 alert-sink | ALERT FIRING AgentApiDown severity=page {'instance': 'api:9100', 'job': 'agent-api'} |
+         The agent API does not answer for 1 min | action: docker compose ps; docker compose logs --tail 100 api ...
+12:16:22 starting the api again
+12:17:23 alert-sink | ALERT RESOLVED AgentApiDown severity=page {'instance': 'api:9100', 'job': 'agent-api'} | ...
+```
+
+  1 min 23 s from the stop to the page: up to 15 s to the next scrape, the `for: 1m`, the 10 s `group_wait`.
 
 ## Threat model (step 3.4)
 

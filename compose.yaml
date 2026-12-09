@@ -38,7 +38,42 @@ services:
     restart: unless-stopped
     # no ports: Redis is reachable only by the API inside the compose network
 
+  # --- monitoring (step 4.3): docker compose --profile monitoring up -d
+  # Prometheus reads the metrics port of the API (9100, not published) and evaluates monitoring/alerts.yml;
+  # Alertmanager sends the alerts to the on-call receiver (here alert-sink, which logs them). The UIs are published
+  # on localhost only.
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    profiles: [monitoring]
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus:/prometheus
+    ports:
+      - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
+    depends_on: [api, alertmanager]
+    restart: unless-stopped
+
+  alertmanager:
+    image: prom/alertmanager:v0.28.1
+    profiles: [monitoring]
+    volumes:
+      - ./monitoring/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+    ports:
+      - "127.0.0.1:${ALERTMANAGER_PORT:-9093}:9093"
+    depends_on: [alert-sink]
+    restart: unless-stopped
+
+  alert-sink:
+    image: python:3.11-alpine
+    profiles: [monitoring]
+    command: ["python", "-u", "/sink/alert_sink.py"]
+    volumes:
+      - ./monitoring/alert_sink.py:/sink/alert_sink.py:ro
+    restart: unless-stopped
+
 volumes:
   tms:
   traces:
   redis:
+  prometheus:

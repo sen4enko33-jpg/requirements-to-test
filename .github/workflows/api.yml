@@ -31,6 +31,19 @@ jobs:
         working-directory: task4-api
         run: for t in tests/test_*.py; do echo "== $t"; python "$t" || exit 1; done
 
+  alerts:
+    # The alert rules of monitoring/alerts.yml with their unit tests (promtool): an alert fires on its condition, and
+    # not below it. No server is started.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the rules and the configs
+        run: |
+          docker run --rm -v "$PWD/monitoring:/etc/prometheus" --entrypoint promtool prom/prometheus:v3.5.0 check config /etc/prometheus/prometheus.yml
+          docker run --rm -v "$PWD/monitoring:/m" --entrypoint amtool prom/alertmanager:v0.28.1 check-config /m/alertmanager.yml
+      - name: Unit tests of the alerts
+        run: docker run --rm -v "$PWD/monitoring:/m" --entrypoint promtool prom/prometheus:v3.5.0 test rules /m/alerts.test.yml
+
   image:
     runs-on: ubuntu-latest
     needs: tests

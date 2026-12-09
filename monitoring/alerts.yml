@@ -1,0 +1,41 @@
+# Alerts of the API of task 4 (step 4.3). Every alert needs an action: who gets it and what to do is in
+# task4-api/README.md (Alerts). Unit tests: alerts.test.yml (promtool test rules), run in CI.
+groups:
+  - name: agent-api
+    rules:
+      # The model provider fails: OpenRouter answers 429 (its rate limit or our credit) or 5xx, or times out. The agent
+      # retries, so users see slow answers first, then model_error answers. Share of failed attempts among all attempts.
+      - alert: AgentProviderErrorsHigh
+        expr: |
+          sum(increase(agent_provider_errors_total[5m]))
+            / clamp_min(sum(increase(agent_model_calls_total[5m])) + sum(increase(agent_provider_errors_total[5m])), 1)
+            > 0.2
+          and sum(increase(agent_model_calls_total[5m])) >= 5
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: "Model provider errors: {{ $value | humanizePercentage }} of model call attempts failed in 5 min"
+          action: "Check agent_provider_errors_total by kind. http_429: OpenRouter credit or rate limit (openrouter.ai/activity). 5xx/timeout: provider status page; switch the model in task3-agent/config.yaml if it lasts."
+          runbook: "task4-api/README.md#alerts-step-43"
+
+      # A key is close to its daily budget: its requests will get 429 budget_exceeded until midnight UTC.
+      - alert: AgentDailyBudgetNearlyUsed
+        expr: agent_budget_spent_usd / scalar(agent_budget_daily_usd) > 0.8
+        labels:
+          severity: warning
+        annotations:
+          summary: "API key {{ $labels.client_id }} used {{ $value | humanizePercentage }} of its daily budget"
+          action: "Find the traces of this client (client_id in the api event): a loop of a script, or real use? Raise DAILY_BUDGET_USD only for real use."
+          runbook: "task4-api/README.md#alerts-step-43"
+
+      # The API does not answer the scrape: the container is down or stuck (Prometheus cannot reach its metrics port).
+      - alert: AgentApiDown
+        expr: up{job="agent-api"} == 0
+        for: 1m
+        labels:
+          severity: page
+        annotations:
+          summary: "The agent API does not answer for 1 min"
+          action: "docker compose ps; docker compose logs --tail 100 api (a failed start says why: API_KEYS, OPENROUTER_API_KEY, Redis); docker compose up -d api."
+          runbook: "task4-api/README.md#alerts-step-43"
