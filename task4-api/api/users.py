@@ -1,7 +1,8 @@
 """Users of the chat UI: a username and a password -> a temporary API key (a session) that works on every /v1 route.
 
   UI_USERS        comma-separated username:hash pairs; the hash is made by
-                  python3 -m api.users hash <username>        (from task4-api/; asks the password twice, prints the pair)
+                  python3 -m api.users hash <username>        (from task4-api/; asks the password twice, prints the pair;
+                  with a pipe it reads the password from the first line of stdin)
   SESSION_TTL_S   how long the key of a login lives (default 28800 = 8 h)
 
 Only a hash of the password is kept (PBKDF2-SHA256, 600 000 iterations, a random salt), in a form without "$" so that
@@ -139,11 +140,16 @@ def main(argv: list[str]) -> int:
     if not NAME_RE.match(name):
         print(f"{name!r} is not a username (a-z, 0-9, '_', '.', '-'; up to 32)")
         return 2
-    pw = getpass.getpass("password: ")
+    if sys.stdin.isatty():
+        pw = getpass.getpass("password: ")
+        again = getpass.getpass("again: ")
+    else:   # piped (a terminal where the hidden prompt gets no input, or a script): the first line is the password
+        pw = sys.stdin.readline().rstrip("\r\n")
+        again = pw
     if len(pw) < 8:
         print("the password needs at least 8 characters")
         return 2
-    if getpass.getpass("again: ") != pw:
+    if again != pw:
         print("the passwords differ")
         return 2
     print(f"{name}:{hash_password(pw)}")

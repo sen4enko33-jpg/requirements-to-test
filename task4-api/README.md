@@ -79,6 +79,13 @@ the password. Any Python 3, nothing to install:
    # -> alice:pbkdf2_sha256:600000:9c1f...:4be0...
    ```
 
+   If the terminal stops at `password:` and takes no input (some embedded terminals do), pipe the password instead;
+   `read -s` hides it and keeps it out of the shell history (zsh; in bash: `read -rsp "password: " PW`):
+
+   ```bash
+   read -rs "PW?password: "; echo; printf '%s\n' "$PW" | python3 -m api.users hash alice; unset PW
+   ```
+
 2. Put that line into `.env` in the repository root; several users are separated by commas:
 
    ```

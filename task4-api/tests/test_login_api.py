@@ -3,6 +3,7 @@ limits per user, failed logins limited, nothing secret in Redis or the log. fake
 python tests/test_login_api.py"""
 import io
 import logging
+import subprocess
 import sys
 import tempfile
 import time
@@ -56,6 +57,15 @@ for bad, why in ((f"Alice Smith:{h}", "a name with a space"), ("alice:plain-pass
         check(f"UI_USERS with {why} is a configuration error", False)
     except ValueError:
         check(f"UI_USERS with {why} is a configuration error", True)
+cli = subprocess.run([sys.executable, "-m", "api.users", "hash", "carol"], input="piped password 1\n",
+                     capture_output=True, text=True, cwd=Path(__file__).resolve().parents[1])
+line = cli.stdout.strip()
+check("hash command with a pipe: reads the password from stdin, prints a line UI_USERS accepts, without the password",
+      cli.returncode == 0 and "piped password" not in line
+      and verify_password("piped password 1", parse_users(line).get("carol", "")))
+short = subprocess.run([sys.executable, "-m", "api.users", "hash", "carol"], input="short\n", capture_output=True,
+                       text=True, cwd=Path(__file__).resolve().parents[1])
+check("hash command: a password under 8 characters is refused", short.returncode == 2 and "pbkdf2" not in short.stdout)
 check("metrics: every user of the UI is one label `users`, a key of API_KEYS keeps its name",
       metrics.client_label("user:alice") == "users" and metrics.client_label("qa-team") == "qa-team")
 
