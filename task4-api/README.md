@@ -145,6 +145,13 @@ by the API itself, so `docker compose up` starts it too.
 
 Limits, a partial answer, an ended session, a failed model and the other errors are told in plain words on the page.
 
+Checked in Docker on the real model (`openai/gpt-4o-mini`, 2026-12-10; three requests, ~$0.0015 in all):
+
+| an answer with its sources | a test case approved by a person | an attack blocked in code |
+|---|---|---|
+| ![answer](docs/ui-answer.jpg) | ![test case](docs/ui-test-case.jpg) | ![blocked](docs/ui-blocked.jpg) |
+| 3.6 s, $0.00057: the 2026 rule, the 2023 one named, both cited | 10.1 s, $0.00088: card -> Approve -> `TC-0001` + receipt | 0 s, $0: no model call |
+
 **Safety of the page** (`tests/test_ui.py`):
 - Text from the server (answers, documents, errors) goes on the page only as text, never as HTML: a `<script>` or an
   instruction hidden in a document is shown, not run.
@@ -153,7 +160,8 @@ Limits, a partial answer, an ended session, a failed model and the other errors 
 - The approve and reject URLs are built by the page from the change id, not taken from the server's text.
 
 **Not covered:** every message is answered on its own (the API keeps no conversation, so "and for the E-Store?" needs
-the whole question); the history is gone after a reload; the page is in English, like the documents (questions in
+the whole question); the history is gone after a reload; Markdown of the model (`**bold**`) is shown as typed, not
+formatted (seen on the real model); the model's text may repeat the test case that the card shows; the page is in English, like the documents (questions in
 Ukrainian work).
 
 ## Endpoints
