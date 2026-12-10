@@ -4,11 +4,12 @@ The agent of task 3 (`../task3-agent`, over the corpus of task 2) behind an HTTP
 the agent and wraps it.
 
 ```
+browser -> GET / (chat UI) -> POST /auth/login -> temporary key -> POST /v1/ask/stream, /v1/changes/{id}/approve
 client -> POST /v1/ask (X-API-Key) -> rate limit + daily budget (Redis) -> cache (Redis) -> agent of task 3 -> JSON / SSE
 client -> POST /v1/jobs -> 202 job_id ... background: the same path per question ... GET /v1/jobs/{id} (state in Redis)
 ```
 
-Done: the API (endpoints, API keys, SSE, cache, limits, background jobs, Docker, CI), cost and latency (step 2),
+Done: the API (endpoints, API keys, SSE, cache, limits, background jobs, Docker, CI), a [chat UI](#chat-ui) with login, cost and latency (step 2),
 guardrails (step 3, [threat model](#threat-model-step-34)), observability (step 4: [tracing](#tracing-step-41),
 [metrics](#metrics-step-42), [alerts](#alerts-step-43)), [architecture](#architecture-step-52) and
 [failover](#failover-of-the-model-step-51) (step 5). **Redis is required**: without it every `/v1` request gets 503;
@@ -91,9 +92,9 @@ the password. Any Python 3, nothing to install:
    curl -s localhost:8040/auth/login -H 'Content-Type: application/json' -d '{"username": "alice", "password": "..."}'
    ```
 
-Then open **http://localhost:8040/** (the chat UI, `api/ui/`), log in and ask; answers stream in with the tool steps
-and the cited documents. To change a password, make a new line for the same name and replace the old one; to remove a user, delete the line
-(their keys stop working at once after the restart). How the login is protected: [login](#login-of-the-chat-ui).
+Then open **http://localhost:8040/** and log in: see [chat UI](#chat-ui). To change a password, make a new line for the
+same name and replace the old one; to remove a user, delete the line (their keys stop working at once after the
+restart). How the login is protected: [login](#login-of-the-chat-ui).
 
 - Containers: `api` (port 8040) and `redis` (inside the compose network only, append-only file, so limits and jobs
   survive its restart). Volumes: `tms`, `traces`, `redis`; `docker compose down -v` deletes them.
@@ -117,6 +118,36 @@ curl -s -X POST localhost:8040/v1/ask -H "X-API-Key: $KEY" -H 'Content-Type: app
 ```
 
 OpenAPI: `/docs`, `/openapi.json`.
+
+## Chat UI
+
+**http://localhost:8040/** - one page for QA engineers, product managers and developers: ask about the requirements,
+or ask for a test case and approve it. Plain HTML, JS and CSS in `api/ui/` (no build step, nothing from outside), served
+by the API itself, so `docker compose up` starts it too.
+
+1. **Log in** with a user of `UI_USERS` ([add one](#add-a-user-of-the-chat-ui)). The page gets a key for 8 hours
+   (`/auth/login`) and keeps it only in this browser tab (`sessionStorage`); **Log out** ends it on the server.
+2. **Ask** in the box (Enter sends, Shift+Enter is a new line) or click an example. The question goes to
+   `/v1/ask/stream`: the steps of the agent appear as chips (`searching documents`), the text streams in, and the
+   final `done` answer replaces it. Citations `[doc_id#0001]` are chips with the document name; under the answer:
+   time, cost and the model (marked when the fallback answered). **Stop** cancels the request on the server.
+3. **Approve a test case.** Ask e.g. *"Create a test case for the remote work policy requirement on the maximum number
+   of remote days per week"*. The agent only proposes it: a card shows the requirement, title, steps and expected
+   result. **Approve and save** writes exactly that card to the TMS (`/v1/changes/{id}/approve`) and shows the ticket
+   (`TC-0001`) and the receipt; **Reject** writes nothing. The card waits 15 minutes and works once.
+
+Limits, a partial answer, an ended session, a failed model and the other errors are told in plain words on the page.
+
+**Safety of the page** (`tests/test_ui.py`):
+- Text from the server (answers, documents, errors) goes on the page only as text, never as HTML: a `<script>` or an
+  instruction hidden in a document is shown, not run.
+- A strict CSP: the page loads only its own `app.js` and `style.css` and talks only to this server; no inline script,
+  no framing (`frame-ancestors 'none'`), no referrer. `/ui/` serves only those two files.
+- The approve and reject URLs are built by the page from the change id, not taken from the server's text.
+
+**Not covered:** every message is answered on its own (the API keeps no conversation, so "and for the E-Store?" needs
+the whole question); the history is gone after a reload; the page is in English, like the documents (questions in
+Ukrainian work).
 
 ## Endpoints
 

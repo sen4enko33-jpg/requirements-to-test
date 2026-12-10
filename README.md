@@ -8,7 +8,7 @@ parts; each one has its own README, report, requirements and tests.
 | [`task1-extraction/`](task1-extraction/) | Homework 1: a language model extracts structured requirements from the text of a requirements document; comparison of models and prompts on a labelled set | [README](task1-extraction/README.md) | [REPORT](task1-extraction/REPORT.md) |
 | [`task2-rag/`](task2-rag/) | Homework 2: RAG over 42 requirements documents - ingestion, chunking, Chroma + BM25 + reranking, answers with citations, evaluation | [README](task2-rag/README.md) | [REPORT](task2-rag/REPORT.md) |
 | [`task3-agent/`](task3-agent/) | Homework 3: the RAG of task 2 as an agent - tool calling with limits, fault handling, human confirmation of changes, its own MCP server of a TMS (test management system) with access rules, evaluation on 49 test scenarios | [README](task3-agent/README.md) | [REPORT](task3-agent/REPORT.md) |
-| [`task4-api/`](task4-api/) | Homework 4: the agent of task 3 as a hardened HTTP API - FastAPI (JSON + SSE), API keys, Redis cache, rate limit and daily budget per key, background jobs, Docker + compose, CI; benchmark and cost; guardrails (personal data, prompt injection, human approval); tracing, Prometheus metrics and alerts; failover to a fallback model | [README](task4-api/README.md) | [REPORT](task4-api/REPORT.md) |
+| [`task4-api/`](task4-api/) | Homework 4: the agent of task 3 as a hardened HTTP API with a chat UI (login, streamed answers, test cases approved by a person) - FastAPI (JSON + SSE), API keys, Redis cache, rate limit and daily budget per key, background jobs, Docker + compose, CI; benchmark and cost; guardrails (personal data, prompt injection, human approval); tracing, Prometheus metrics and alerts; failover to a fallback model | [README](task4-api/README.md) | [REPORT](task4-api/REPORT.md) |
 
 ## What lies where
 - `task1-extraction/` - the extraction pipeline (`main.py`, `src/`), prompts, data splits, results of all experiments, `tests/`, `config.yaml`
@@ -37,6 +37,7 @@ One command per part, from its folder (needs `OPENROUTER_API_KEY` in `.env` for 
     cp .env.example .env        # OPENROUTER_API_KEY=..., API_KEYS=my-client:<python3 -c "import secrets; print(secrets.token_hex(16))">
     docker compose up --build   # or: make up;  then  curl localhost:8040/health  (task4-api/README.md has the requests)
 
+Then open **http://localhost:8040/** - the chat UI: log in, ask about the requirements, approve test cases.
 Users of the chat UI log in with a password; `.env` keeps only its hash (`UI_USERS`). Add one with
 `cd task4-api && python3 -m api.users hash <name>` and paste the printed line into `.env`; steps in
 [task4-api/README.md](task4-api/README.md#add-a-user-of-the-chat-ui).
