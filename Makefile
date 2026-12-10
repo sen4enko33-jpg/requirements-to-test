@@ -1,6 +1,6 @@
 # make run   - all three parts, one command each (see the READMEs); make run1 / run2 / run3 - one part;
 # make run3 Q="your question" - the agent of task 3 on any question; make test - all tests (no network, no key)
-# make up - the API of task 4 with Redis in Docker (needs .env: OPENROUTER_API_KEY, API_KEYS); make down - stop it
+# make up - the API of task 4 with Redis in Docker (needs .env: OPENROUTER_API_KEY and API_KEYS or UI_USERS); make down - stop it
 PYTHON ?= python3
 
 .PHONY: run run1 run2 run3 up down smoke test
