@@ -127,7 +127,7 @@ flowchart TB
 
 | homework | what it gives to the product |
 |---|---|
-| [task 1](task1-extraction/) extraction | Not in the request path. It chose the model: gpt-4o-mini extracted requirements with F1 0.61-0.66 against 0.13-0.30 of a local llama3.2:3b on a labelled set; its model client is the one of task 2; its rule "copy the text, do not paraphrase it, check it in code" became the citations of tasks 2-4. A batch extraction of all requirements of a document (e.g. a test case per requirement) would reuse it, and is not built. |
+| [task 1](task1-extraction/) extraction | Not in the request path. It chose the model: gpt-4o-mini extracted requirements with F1 0.61-0.66 against 0.13-0.30 of a local llama3.2:3b on a labelled set; its model client is the one of task 2; its rule "copy the text, do not paraphrase it, check it in code" became the citations of tasks 2-4. Its extraction is the base of the next step: [test cases in a batch](#next-steps). |
 | [task 2](task2-rag/) RAG | the corpus (40 PURE requirements documents, the remote work policy of 2023 and 2026), chunking, hybrid search with a reranker, answers with citations, the version rule (the newest first) |
 | [task 3](task3-agent/) agent | the agent loop with limits, tools over the search, the TMS as its own MCP server, a test case written only after a person's yes, fault handling, 49 evaluated scenarios |
 | [task 4](task4-api/) API | the HTTP API (JSON and a stream), chat UI with login and roles, Redis cache and limits, guardrails, Docker, CI, benchmark and cost, traces, metrics, alerts, failover |
@@ -187,3 +187,13 @@ Data: the requirements documents come from the PURE dataset (public requirements
   until it is added (fails closed), and a wrong entry would expose a document. The next step would be an access label
   per document in the corpus manifest (e.g. `audience: policies`) read by the filter, and per-document access rights
   instead of two fixed roles when there are many documents and roles.
+
+## Next steps
+
+- **Test cases in a batch, from a whole document or a part of it.** Today a test case is asked for one requirement at a
+  time. Next: choose a document (e.g. the E-Store SRS) or a section of it and get draft test cases for all its testable
+  requirements at once. The extraction of task 1 lists the requirements (text copied and checked in code, type,
+  testable or not, id, section); the agent drafts a test case for each; a person reviews the batch and approves or
+  rejects each draft, as today. Needed: a background job per batch (the jobs of task 4), approval of many drafts in the
+  chat UI, a check against test cases already in the TMS (no duplicates), limits on the size and cost of a batch, and
+  its own tests and evaluation.
