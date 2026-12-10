@@ -25,7 +25,8 @@ from .limits import Limiter
 from . import logs, metrics
 from .schemas import AskResponse, PendingChange, ToolCallInfo, Usage
 from .settings import Settings, import_task3
-from .roles import DEFAULT_POLICY_DOCS, DEFAULT_ROLE, ROLES, ScopedCorpus
+from .roles import (DEFAULT_POLICY_DOCS, DEFAULT_ROLE, ROLE_REFUSAL, ROLES, ScopedCorpus, asks_for_test_case_text,
+                    may_write, refusing_ticket_tool)
 from .users import SessionStore
 
 TASK3 = import_task3()
@@ -118,7 +119,7 @@ class Runtime:
         """The tools of one request, bound to its session. Test cases are written only through the MCP server.
         A role limited to some documents (api/roles.py) gets only the read tools of the corpus, over those documents."""
         if ROLES[role]["docs"] == "policy":
-            return ToolRegistry(make_corpus_tools(self.policy_corpus, session=session),
+            return ToolRegistry(make_corpus_tools(self.policy_corpus, session=session) + [refusing_ticket_tool()],
                                 RetryPolicy.from_config(self.cfg.get("tool_retry")))
         hidden = (self.cfg.get("mcp", {}).get("tms") or {}).get("hidden", ())
         return build_registry(self.cfg, self.corpus, self.tms, session, quiet=True,
@@ -224,6 +225,8 @@ async def _answer(rt: Runtime, model, question: str, client_id: str, on_event, t
               job_id=job_id, guard_s=guard_s)
     if found:
         trace.log("guardrail", kind="pii", where="api", found=dict(found))
+    if not may_write(role) and asks_for_test_case_text(question):
+        return await _refuse_by_role(rt, trace, on_event)
     use_cache = rt.cache.redis is not None and may_use_cache(question)
     key = cache_key(question, rt.fingerprint(tools, model, role)) if use_cache else None
     if key is not None:
@@ -250,6 +253,19 @@ async def _answer(rt: Runtime, model, question: str, client_id: str, on_event, t
     elif rt.cache.redis is not None:
         trace.log("cache", hit=False, stored=False, reason="the request asks for a change: not read from or written to the cache")
     return response
+
+
+async def _refuse_by_role(rt: Runtime, trace: Trace, on_event) -> AskResponse:
+    """A test case asked by a role that may not write (api/roles.py): the refusal, no model call, no cost."""
+    trace.log("guardrail", kind="role", action="refused", where="api")
+    trace.log("stop", stop_reason="answered", complete=True, answer=ROLE_REFUSAL)
+    if on_event is not None:
+        await on_event("start", {"run_id": trace.run_id, "model": "none", "prompt_version": rt.prompt_version,
+                                 "cached": False})
+    return AskResponse(answer=ROLE_REFUSAL, complete=True, stop_reason="answered",
+                       usage=Usage(steps=0, tool_calls=0, tokens_in=0, tokens_out=0, cost_usd=0.0, elapsed_s=0.0),
+                       tool_calls=[], run_id=trace.run_id, prompt_version=rt.prompt_version, model="none",
+                       failed_over=[], pending_changes=[])
 
 
 async def run_question(rt: Runtime, model, question: str, client_id: str, on_event=None, trace: Trace | None = None,

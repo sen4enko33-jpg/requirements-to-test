@@ -184,10 +184,25 @@ It is enforced in code, not asked of the model:
   them (a `doc_id` list filter of task 2), the prefetch too; another document is "unknown doc_id" / "unknown ref",
   the same as one that does not exist;
 - the role is part of the cache key, so a `policies` user never gets an answer made from other documents;
-- a typo in `POLICY_DOCS` stops the start when a `policies` user exists; the trace has the role of every request.
+- a typo in `POLICY_DOCS` stops the start when a `policies` user exists; the trace has the role of every request;
+- a request for a test case by a `policies` user is refused in code (below).
 
-**Not covered:** two fixed roles, no editing in the UI (edit `.env`); the system prompt is the same for both roles, so
-a `policies` user who asks for a test case gets the model's own refusal, worded by the model.
+**A test case asked by a `policies` user.** First check on the real model (gpt-4o-mini, 3 requests, $0.004): the
+policy question and the E-Store question (no SRS text leaked: "the documents do not contain it") were right, but
+"Create a test case for ... remote days" **failed**: the system prompt tells the model to use `create_test_ticket`,
+the role does not have it, and the model re-read the same passages until the step limit (14 s, $0.003, a raw list of
+tool results instead of an answer). Fixed in code, not in the prompt:
+- a question that says "test case" / "testcase" / "тест-кейс" gets a fixed refusal without a model call
+  ($0; event `guardrail` role/refused; "ticket" alone is not matched: a policies user may mean an IT ticket);
+- any other wording reaches the model, whose `create_test_ticket` has no TMS behind it and always answers
+  `ERROR: forbidden` with the same refusal, so the model has a fact to tell the user instead of a missing tool.
+
+Re-check on the real model: "Create a test case ..." - the refusal, 0 s, $0; "Write QA check steps for the remote
+work policy limit ..." - `search_corpus`, `create_test_ticket` (forbidden), then the model said it cannot create
+test cases and listed the checks from the policy with refs: 2 steps, 7.8 s, $0.0008, nothing pending.
+
+**Not covered:** two fixed roles, no editing in the UI (edit `.env`). The model sometimes answers an English question
+in Ukrainian (seen in 2 of 4 real answers of this role; not fixed).
 
 ## Endpoints
 

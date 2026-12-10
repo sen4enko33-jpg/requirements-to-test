@@ -9,8 +9,17 @@
 The limit is not in the prompt: the tools of a request are built for its role (api/runtime.py), and the search, the
 passages and the list of documents see only the allowed documents (ScopedCorpus), the prefetch too. A ref of another
 document is "unknown", the same as a ref that does not exist, so the model learns nothing about it.
-Standard library only (api/users.py imports it for the hash command)."""
+
+A request for a test case by a role that may not write is answered in code too (checked on the real model: without it
+the model, told by the system prompt to use create_test_ticket and not having it, re-read the same passages until the
+step limit, 14 s and $0.003 for no answer):
+  - asks_for_test_case_text: an obvious request ("test case", "тест-кейс") gets ROLE_REFUSAL without a model call;
+  - refusing_ticket_tool: any other wording reaches the model, which has a create_test_ticket that changes nothing and
+    always answers "forbidden" with ROLE_REFUSAL, so the model has a fact to tell the user instead of a missing tool.
+Standard library only at import (api/users.py imports it for the hash command)."""
 from __future__ import annotations
+
+import re
 
 DEFAULT_ROLE = "product"
 ROLES = {
@@ -23,6 +32,33 @@ DEFAULT_POLICY_DOCS = ("remote_work_policy", "remote_work_policy_2023", "wiki_re
 
 def may_write(role: str) -> bool:
     return bool(ROLES.get(role, {}).get("writes"))
+
+
+ROLE_REFUSAL = ("Your role (company policies) cannot create test cases: this assistant answers questions about the "
+                "company policies for you. Ask a QA engineer, a product manager or a developer to create the test case.")
+# Narrower than ASKS_FOR_TEST_CASE of task 3: no "ticket", which a policies user means as an IT or HR ticket
+TEST_CASE_RE = re.compile(r"test[\s-]?cases?|testcase|тест[\s-]?кейс", re.IGNORECASE)
+
+
+def asks_for_test_case_text(question: str | None) -> bool:
+    return bool(question and TEST_CASE_RE.search(question))
+
+
+def refusing_ticket_tool():
+    """create_test_ticket of a role that may not write: the same name, no TMS behind it, every call is refused.
+    Not a side effect (nothing to confirm, nothing to store as pending); not safe (never retried)."""
+    from pydantic import BaseModel, ConfigDict
+    from tools.registry import Tool, ToolRefused
+
+    class AnyArgs(BaseModel):
+        model_config = ConfigDict(extra="allow")     # any arguments: a schema error would only make the model retry
+
+    def create_test_ticket(_: AnyArgs):
+        raise ToolRefused("forbidden", ROLE_REFUSAL)
+
+    return Tool("create_test_ticket", "Create a test case in the TMS. NOT AVAILABLE for your role (company policies): "
+                "every call is refused. If the user asks for a test case, tell them their role cannot create one.",
+                AnyArgs, create_test_ticket, safe=False, side_effect=False)
 
 
 class ScopedRetriever:

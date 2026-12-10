@@ -14,7 +14,7 @@ import fakeredis
 from fakes import HEAD, ROOT, client_with, fake_redis
 
 from agent.llm import ChatResult, ToolCall
-from api.roles import ScopedCorpus
+from api.roles import ROLE_REFUSAL, ScopedCorpus
 from api.users import hash_password, parse_user_entries
 from tools.tms import Tms
 
@@ -133,10 +133,11 @@ with c:
     check("login says the role", c.post("/auth/login", json={"username": "staff", "password": PW}).json()["role"] == "policies"
           and c.post("/auth/login", json={"username": "qa", "password": PW}).json()["role"] == "product")
 
-    r = c.post("/v1/ask", headers=staff, json={"question": "Create a test case for the E-Store availability"}).json()
+    # a wording without "test case": it reaches the model, whose create_test_ticket only refuses
+    r = c.post("/v1/ask", headers=staff, json={"question": "Write a check that the E-Store availability is met"}).json()
     offered = staff_model.offered[0]
-    check("policies: the model is offered only the read tools of the corpus (no TMS, no create_test_ticket)",
-          offered == ["get_passage", "list_documents", "search_corpus"])
+    check("policies: the model is offered the read tools and a create_test_ticket that only refuses (no TMS tool)",
+          offered == ["create_test_ticket", "get_passage", "list_documents", "search_corpus"])
     res = staff_model.results
     first = json.loads(res[0]) if res else {}
     check("policies: a search sees only the policy documents",
@@ -144,8 +145,31 @@ with c:
     check("policies: a search with doc_id of an SRS: unknown doc_id, as if it did not exist",
           len(res) > 1 and "unknown doc_id 'estore'" in res[1])
     check("policies: a passage of an SRS: unknown ref", len(res) > 2 and "unknown ref" in res[2])
-    check("policies: create_test_ticket is not a tool, nothing pending, nothing written",
-          len(res) > 3 and "create_test_ticket" in res[3] and r["pending_changes"] == [] and rows(tms) == [])
+    check("policies: create_test_ticket answers forbidden with the role refusal; nothing pending, nothing written",
+          len(res) > 3 and res[3].startswith("ERROR: forbidden") and ROLE_REFUSAL in res[3]
+          and r["pending_changes"] == [] and rows(tms) == [])
+    bad_args = Model(("create_test_ticket", {"anything": 1}))
+    app.dependency_overrides[get_model] = lambda: bad_args
+    c.post("/v1/ask", headers=staff, json={"question": "Draft a check of the remote days limit"})
+    check("policies: create_test_ticket with any arguments is the same refusal (no schema error to retry on)",
+          bad_args.results and bad_args.results[0].startswith("ERROR: forbidden"))
+
+    # "test case" in the question: the refusal comes from the code, the model is not called
+    never = Model(("create_test_ticket", TICKET))
+    app.dependency_overrides[get_model] = lambda: never
+    for q in ("Create a test case for the remote days limit", "Створи тест-кейс на ліміт віддалених днів"):
+        x = c.post("/v1/ask", headers=staff, json={"question": q}).json()
+        check(f"policies: {q[:24]!r}... is refused in code: no model call, no cost, nothing pending",
+              never.offered == [] and x["answer"] == ROLE_REFUSAL and x["complete"] is True
+              and x["usage"]["cost_usd"] == 0 and x["pending_changes"] == [] and rows(tms) == [])
+    with c.stream("POST", "/v1/ask/stream", headers=staff, json={"question": "Make a testcase"}) as st:
+        body = "".join(st.iter_text())
+    check("policies: the stream ends with the same refusal", never.offered == [] and "Your role (company policies)" in body
+          and "event: done" in body)
+    ticket_q = Model(final="Open a ticket in the IT portal.")
+    app.dependency_overrides[get_model] = lambda: ticket_q
+    c.post("/v1/ask", headers=staff, json={"question": "How do I open an IT ticket for a laptop?"})
+    check("policies: 'ticket' alone is not a test case (an IT ticket goes to the model)", ticket_q.offered != [])
     lister = Model(("list_documents", {}))
     app.dependency_overrides[get_model] = lambda: lister
     c.post("/v1/ask", headers=staff, json={"question": "Which documents can you read?"})
@@ -187,6 +211,8 @@ with c:
 
     trace = [json.loads(l) for f in sorted(Path(tmp).glob("*.jsonl")) for l in f.read_text().splitlines()]
     check("the trace has the role of the request", any(e.get("event") == "api" and e.get("role") == "policies" for e in trace))
+    check("the trace has the refusal by role (guardrail role/refused)",
+          any(e.get("event") == "guardrail" and e.get("kind") == "role" and e.get("action") == "refused" for e in trace))
 
 # --- a typo in POLICY_DOCS stops the start when a policies user exists
 app, c = client_with(Model(), tempfile.mkdtemp(), users=USERS, user_roles=ROLES, policy_docs=["remote_work_polcy"],
