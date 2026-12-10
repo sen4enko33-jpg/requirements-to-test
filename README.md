@@ -73,17 +73,16 @@ How we know the assistant helps, what is measured and what is only assumed.
 
 | metric | today, by hand | with the assistant | source |
 |---|---|---|---|
-| time to find a requirement and its source | **assumption, not measured:** minutes (open the right one of 42 documents, ~5 000 words each, find the clause, check it is the current version) | 2.6 s median full answer, first words after 1.6 s (p99 7.8 s), with the passage cited | benchmark of task 4: 22 questions x 3, `task4-api/REPORT.md` |
-| time to a draft test case | **assumption, not measured:** writing steps and an expected result from the requirement by hand | 8.6-10.1 s to a draft in the chat (3 real runs), then a person reads and approves it | UI checks of task 4 |
+| time to find the right requirements and their source | **hours** (author's estimate from QA work, not measured: open the right ones of 42 documents, ~5 000 words each, find the clauses, check which version is current) | **minutes**, with reading the cited passages; one answer takes 2.6 s median, first words after 1.6 s (p99 7.8 s) | benchmark of task 4: 22 questions x 3, `task4-api/REPORT.md` |
+| time to a test case | **about an hour** (author's estimate from QA work, not measured: find the requirement, write steps and an expected result) | **minutes**: a draft in 8.6-10.1 s (3 real runs), then a person reads, corrects and approves it | UI checks of task 4 |
 | answers that are right and cite the right source | - | 26/28 (RAG, deterministic checks); agent: 27/30 answerable, 11/12 version questions | reports of tasks 2 and 3 |
 | invented content | - | faithful 1.00 (judge); 0 invented refs in agent runs (a ref must come from a tool); 6/6 and 9/9 honest "the documents do not say it" | reports of tasks 2 and 3 |
 | changes without a person | - | **0** in 147 agent runs; a test case is written only after `approve` | report of task 3, code of task 4 |
 | cost | the time of a QA engineer, PM or developer | $0.45 per 1000 questions (model), upper limit $0.02 per request | benchmark of task 4 |
 
-The cost is not the question: even if the assistant saves one minute per question, 1000 questions save ~17 hours of a
-person for under half a dollar. The open question is the time saved, which needs a measurement with users: the same
-10 real tasks (find a requirement, draft a test case) done by hand and with the assistant, timed, and the drafts
-counted that a person approved without edits.
+The cost is not the question: an hour of a QA engineer against $0.00045 for a question. The time figures above are
+the author's estimate, not a measurement; to measure them: the same 10 real tasks (find the requirements, write a test
+case) done by hand and with the assistant, timed, and the drafts counted that a person approved without edits.
 
 **Tracked in production** (Prometheus metrics of task 4, no questions or personal data in the labels):
 - `agent_changes_total{outcome}`: test cases proposed / approved / rejected; the share approved says whether the
