@@ -145,12 +145,13 @@ by the API itself, so `docker compose up` starts it too.
 
 Limits, a partial answer, an ended session, a failed model and the other errors are told in plain words on the page.
 
-Checked in Docker on the real model (`openai/gpt-4o-mini`, 2026-12-10; three requests, ~$0.0015 in all):
+Checked in Docker on the real model (`openai/gpt-4o-mini`, 2026-12-10; ~$0.003 in all; the test case shot was
+retaken after Markdown was formatted):
 
 | an answer with its sources | a test case approved by a person | an attack blocked in code |
 |---|---|---|
 | ![answer](docs/ui-answer.jpg) | ![test case](docs/ui-test-case.jpg) | ![blocked](docs/ui-blocked.jpg) |
-| 3.6 s, $0.00057: the 2026 rule, the 2023 one named, both cited | 10.1 s, $0.00088: card -> Approve -> `TC-0001` + receipt | 0 s, $0: no model call |
+| 3.6 s, $0.00057: the 2026 rule, the 2023 one named, both cited | 8.6 s, $0.00121: E-Store availability, card -> Approve -> `TC-0003` + receipt (both 99.9999 % and 99.999 % are in the document) | 0 s, $0: no model call |
 
 **Safety of the page** (`tests/test_ui.py`):
 - Text from the server (answers, documents, errors) goes on the page only as text, never as HTML: a `<script>` or an
