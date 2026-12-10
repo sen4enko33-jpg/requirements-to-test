@@ -91,7 +91,8 @@ the password. Any Python 3, nothing to install:
    curl -s localhost:8040/auth/login -H 'Content-Type: application/json' -d '{"username": "alice", "password": "..."}'
    ```
 
-To change a password, make a new line for the same name and replace the old one; to remove a user, delete the line
+Then open **http://localhost:8040/** (the chat UI, `api/ui/`), log in and ask; answers stream in with the tool steps
+and the cited documents. To change a password, make a new line for the same name and replace the old one; to remove a user, delete the line
 (their keys stop working at once after the restart). How the login is protected: [login](#login-of-the-chat-ui).
 
 - Containers: `api` (port 8040) and `redis` (inside the compose network only, append-only file, so limits and jobs

@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Requirements Assistant</title>
+  <link rel="stylesheet" href="/ui/style.css">
+  <script src="/ui/app.js" defer></script>
+</head>
+<body>
+  <!-- Login: a username and a password -> a temporary API key (POST /auth/login), kept only in this tab -->
+  <main id="login-view" class="login" hidden>
+    <form id="login-form" class="card login-card" autocomplete="on">
+      <h1>Requirements Assistant</h1>
+      <p class="muted">Find requirements across product documents and draft test cases from them.</p>
+      <label>Username
+        <input id="username" name="username" autocomplete="username" required maxlength="64" autofocus>
+      </label>
+      <label>Password
+        <input id="password" name="password" type="password" autocomplete="current-password" required maxlength="256">
+      </label>
+      <button id="login-btn" type="submit" class="primary">Log in</button>
+      <p id="login-error" class="error" role="alert" hidden></p>
+    </form>
+  </main>
+
+  <!-- Chat: every question goes to POST /v1/ask/stream; the answer streams in, the `done` event is the final text -->
+  <div id="chat-view" class="chat" hidden>
+    <header class="topbar">
+      <div class="brand">Requirements Assistant</div>
+      <div class="who">
+        <span id="who-name" class="muted"></span>
+        <button id="logout-btn" type="button" class="ghost">Log out</button>
+      </div>
+    </header>
+
+    <section id="messages" class="messages" aria-live="polite">
+      <div id="empty" class="empty">
+        <h2>Ask about the requirements</h2>
+        <p class="muted">Answers cite the documents they come from. Each question is answered on its own: the assistant
+          does not remember earlier messages.</p>
+        <div class="examples">
+          <button type="button" class="example">How many days a week are employees allowed to work from home?</button>
+          <button type="button" class="example">What availability must the internet service provider guarantee for the E-Store?</button>
+          <button type="button" class="example">Create a test case for the remote work policy requirement on the maximum number of remote days per week</button>
+        </div>
+      </div>
+    </section>
+
+    <form id="ask-form" class="composer">
+      <textarea id="question" rows="1" maxlength="2000" placeholder="Ask a question or ask for a test case…" title="Enter sends, Shift+Enter adds a new line" required></textarea>
+      <button id="send-btn" type="submit" class="primary">Send</button>
+      <button id="stop-btn" type="button" class="ghost" hidden>Stop</button>
+    </form>
+  </div>
+</body>
+</html>

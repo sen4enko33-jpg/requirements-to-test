@@ -10,6 +10,7 @@
   POST /auth/login     {"username", "password"} -> a temporary API key of that user (api/users.py)
   POST /auth/logout    the key of a login stops working
   GET  /health         is the server ready (no key needed)
+  GET  /               the chat UI (api/ui/: login, then questions through /v1/ask/stream); no key needed for the page
 
 Every /v1 request needs the header X-API-Key (settings: API_KEYS, or the key of a login) and is counted against the limits of its key
 (api/limits.py: requests per minute, USD per day -> 429 with Retry-After; Redis down -> 503). A request that does not
@@ -24,11 +25,12 @@ import hmac
 import logging
 import time
 from contextlib import asynccontextmanager
+from pathlib import Path as FsPath
 from typing import Awaitable, Callable
 
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, Path, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
 from . import changes, logs, metrics
 from .jobs import run_job
@@ -57,6 +59,20 @@ class ChangesUnavailable(Exception):
 
 
 MODEL_RETRY_AFTER_S = 30
+
+# The chat UI: three files, served as they are. The CSP lets the page load only its own script and style and talk only
+# to this server; no inline script, no outside source, no framing. With the page writing server text only as text
+# (api/ui/app.js), a document with an injected <script> cannot run anything in the browser.
+UI_DIR = FsPath(__file__).resolve().parent / "ui"
+UI_FILES = {"app.js": "text/javascript; charset=utf-8", "style.css": "text/css; charset=utf-8"}
+UI_HEADERS = {
+    "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+                               "img-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "X-Frame-Options": "DENY",
+    "Cache-Control": "no-cache",
+}
 
 
 class ModelUnavailable(Exception):
@@ -175,6 +191,16 @@ def create_app(settings: Settings | None = None,
         return {"status": "ok", "model": getattr(rt.model, "name", None), "prompt_version": rt.prompt_version,
                 "tms_mcp": rt.mcp is not None, "cache": rt.cache.redis is not None,
                 "limits": rt.limiter.redis is not None, "prefetch": rt.prefetch_k}
+
+    @app.get("/", include_in_schema=False)
+    async def ui_page() -> FileResponse:
+        return FileResponse(UI_DIR / "index.html", media_type="text/html; charset=utf-8", headers=UI_HEADERS)
+
+    @app.get("/ui/{name}", include_in_schema=False)
+    async def ui_file(name: str) -> FileResponse:
+        if name not in UI_FILES:                       # only the listed files: no path from the URL reaches the disk
+            raise NotFound("no such file")
+        return FileResponse(UI_DIR / name, media_type=UI_FILES[name], headers=UI_HEADERS)
 
     @app.post("/auth/login", response_model=LoginResponse,
               responses={429: {"model": ErrorResponse}, 503: {"model": ErrorResponse}})
