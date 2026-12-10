@@ -47,6 +47,26 @@ approves before anything is written to the TMS.
 | [`task3-agent/`](task3-agent/) | Homework 3: the RAG of task 2 as an agent - tool calling with limits, fault handling, human confirmation of changes, its own MCP server of a TMS (test management system) with access rules, evaluation on 49 test scenarios | [README](task3-agent/README.md) | [REPORT](task3-agent/REPORT.md) |
 | [`task4-api/`](task4-api/) | Homework 4: the agent of task 3 as a hardened HTTP API with a chat UI (login, streamed answers, test cases approved by a person) - FastAPI (JSON + SSE), API keys, Redis cache, rate limit and daily budget per key, background jobs, Docker + compose, CI; benchmark and cost; guardrails (personal data, prompt injection, human approval); tracing, Prometheus metrics and alerts; failover to a fallback model | [README](task4-api/README.md) | [REPORT](task4-api/REPORT.md) |
 
+## Why an LLM, RAG and an agent
+
+Each layer is there because the simpler one fails on the problem above; each is measured in its report.
+
+| option | what it gives | why it is not enough | evidence |
+|---|---|---|---|
+| keyword search (Ctrl+F, wiki search) | documents that share the words | the wording of a question and of a requirement differ; it returns documents, not the answer; it does not know which policy version is current | in task 2 the vector search alone ranks the right passage first in 7 of 15 questions; keyword search alone was not measured |
+| a chat model alone | fluent answers | it has not read the internal documents: it would invent a requirement or a number, with no source to check | - |
+| **RAG** (task 2) | search by meaning and by words (vectors + BM25), reranking, an answer only from the passages found, with a citation of each | one search and one answer: it cannot compare two versions in several steps, read the TMS or write a test case | search: recall@5 0.93, MRR 0.76 (vector alone 0.60); answers: 26/28 by deterministic checks, faithful 1.00 by a judge, 6/6 refusals where the documents do not say it, 6/6 version and look-alike traps; ~$0.45 per 1000 questions, ~1.1 s |
+| **agent** (task 3) | the model chooses tools: several searches, reading a passage, the TMS through MCP, proposing a test case | more expensive and less predictable than one RAG call, so every risky step is limited in code | 137/147 runs of 49 scenarios pass; writes 21/21, **0 actions without a person's approval**; 2.2 steps on average; $0.66 per 1000 requests. Fails: a very large request (budget 0/3), injection 12/15 (details in its report) |
+
+**What the model does not decide.** Safety and rules are code, not the prompt: a test case is written only after a
+person approves it, the requirement it cites must be one the agent read, the newest version of a document is marked by
+code, personal data is masked before the model, a role limits the documents and tools (task 4). The model writes
+text and chooses tools; the code decides what is allowed.
+
+**Why not fine-tuning.** The documents change (the remote work policy of 2023 was replaced in 2026) and every answer
+must point to its source. With RAG a new document is searchable after re-indexing, and the answer cites the passage;
+a fine-tuned model would need retraining and could not show where a fact comes from.
+
 ## What lies where
 - `task1-extraction/` - the extraction pipeline (`main.py`, `src/`), prompts, data splits, results of all experiments, `tests/`, `config.yaml`
 - `task2-rag/` - the `rag/` package (ingest, chunking, retrieval, answer, eval, prompts, llm), its data and labelled questions, `tests/`, `config.yaml`
