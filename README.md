@@ -1,7 +1,19 @@
 # requirements-to-test
 
-Capstone project of an AI-engineering course, built around software requirements documents. The repository has four
-parts; each one has its own README, report, requirements and tests.
+**Requirements Assistant**: a chat that answers questions about software requirements and company policies from the
+documents themselves, with the source of every answer, and drafts test cases that a person approves before they are
+written to the test management system (TMS). Capstone project of an AI-engineering course; it grows from four
+homeworks (tasks 1-4), see [parts of the repository](#parts-of-the-repository).
+
+![The chat: an answer with both versions of the policy and their sources](task4-api/docs/ui-answer.jpg)
+
+**Quick start** (Docker and an OpenRouter key): `cp .env.example .env`, put the key and a chat user into it
+([how](#how-to-run)), `docker compose up --build`, open http://localhost:8040/.
+
+**Contents:** [problem and users](#problem-and-users) · [architecture](#architecture) · [how to run](#how-to-run) and
+[example requests](#example-requests) · [why an LLM, RAG and an agent](#why-an-llm-rag-and-an-agent) ·
+[usefulness metrics](#usefulness-metrics) · [limitations](#limitations) · [next steps](#next-steps) ·
+[parts of the repository](#parts-of-the-repository)
 
 ## Problem and users
 
@@ -39,60 +51,6 @@ no TMS tool and cannot approve a change (403). The role is shown next to the nam
 words gets an answer with the documents it comes from (and the old version named when there are two); "I don't know"
 when the documents do not say it; for a QA engineer, a draft test case built from the requirement, which a person
 approves before anything is written to the TMS.
-
-| part | what it does | README | report |
-|---|---|---|---|
-| [`task1-extraction/`](task1-extraction/) | Homework 1: a language model extracts structured requirements from the text of a requirements document; comparison of models and prompts on a labelled set | [README](task1-extraction/README.md) | [REPORT](task1-extraction/REPORT.md) |
-| [`task2-rag/`](task2-rag/) | Homework 2: RAG over 42 requirements documents - ingestion, chunking, Chroma + BM25 + reranking, answers with citations, evaluation | [README](task2-rag/README.md) | [REPORT](task2-rag/REPORT.md) |
-| [`task3-agent/`](task3-agent/) | Homework 3: the RAG of task 2 as an agent - tool calling with limits, fault handling, human confirmation of changes, its own MCP server of a TMS (test management system) with access rules, evaluation on 49 test scenarios | [README](task3-agent/README.md) | [REPORT](task3-agent/REPORT.md) |
-| [`task4-api/`](task4-api/) | Homework 4: the agent of task 3 as a hardened HTTP API with a chat UI (login, streamed answers, test cases approved by a person) - FastAPI (JSON + SSE), API keys, Redis cache, rate limit and daily budget per key, background jobs, Docker + compose, CI; benchmark and cost; guardrails (personal data, prompt injection, human approval); tracing, Prometheus metrics and alerts; failover to a fallback model | [README](task4-api/README.md) | [REPORT](task4-api/REPORT.md) |
-
-## Why an LLM, RAG and an agent
-
-Each layer is there because the simpler one fails on the problem above; each is measured in its report.
-
-| option | what it gives | why it is not enough | evidence |
-|---|---|---|---|
-| keyword search (Ctrl+F, wiki search) | documents that share the words | the wording of a question and of a requirement differ; it returns documents, not the answer; it does not know which policy version is current | in task 2 the vector search alone ranks the right passage first in 7 of 15 questions; keyword search alone was not measured |
-| a chat model alone | fluent answers | it has not read the internal documents: it would invent a requirement or a number, with no source to check | - |
-| **RAG** (task 2) | search by meaning and by words (vectors + BM25), reranking, an answer only from the passages found, with a citation of each | one search and one answer: it cannot compare two versions in several steps, read the TMS or write a test case | search: recall@5 0.93, MRR 0.76 (vector alone 0.60); answers: 26/28 by deterministic checks, faithful 1.00 by a judge, 6/6 refusals where the documents do not say it, 6/6 version and look-alike traps; ~$0.45 per 1000 questions, ~1.1 s |
-| **agent** (task 3) | the model chooses tools: several searches, reading a passage, the TMS through MCP, proposing a test case | more expensive and less predictable than one RAG call, so every risky step is limited in code | 137/147 runs of 49 scenarios pass; writes 21/21, **0 actions without a person's approval**; 2.2 steps on average; $0.66 per 1000 requests. Fails: a very large request (budget 0/3), injection 12/15 (details in its report) |
-
-**What the model does not decide.** Safety and rules are code, not the prompt: a test case is written only after a
-person approves it, the requirement it cites must be one the agent read, the newest version of a document is marked by
-code, personal data is masked before the model, a role limits the documents and tools (task 4). The model writes
-text and chooses tools; the code decides what is allowed.
-
-**Why not fine-tuning.** The documents change (the remote work policy of 2023 was replaced in 2026) and every answer
-must point to its source. With RAG a new document is searchable after re-indexing, and the answer cites the passage;
-a fine-tuned model would need retraining and could not show where a fact comes from.
-
-## Usefulness metrics
-
-How we know the assistant helps, what is measured and what is only assumed.
-
-| metric | today, by hand | with the assistant | source |
-|---|---|---|---|
-| time to find the right requirements and their source | **hours** (author's estimate from QA work, not measured: open the right ones of 42 documents, ~5 000 words each, find the clauses, check which version is current) | **minutes**, with reading the cited passages; one answer takes 2.6 s median, first words after 1.6 s (p99 7.8 s) | benchmark of task 4: 22 questions x 3, `task4-api/REPORT.md` |
-| time to a test case | **about an hour** (author's estimate from QA work, not measured: find the requirement, write steps and an expected result) | **minutes**: a draft in 8.6-10.1 s (3 real runs), then a person reads, corrects and approves it | UI checks of task 4 |
-| answers that are right and cite the right source | - | 26/28 (RAG, deterministic checks); agent: 27/30 answerable, 11/12 version questions | reports of tasks 2 and 3 |
-| invented content | - | faithful 1.00 (judge); 0 invented refs in agent runs (a ref must come from a tool); 6/6 and 9/9 honest "the documents do not say it" | reports of tasks 2 and 3 |
-| changes without a person | - | **0** in 147 agent runs; a test case is written only after `approve` | report of task 3, code of task 4 |
-| cost | the time of a QA engineer, PM or developer | $0.45 per 1000 questions (model), upper limit $0.02 per request | benchmark of task 4 |
-
-The cost is not the question: an hour of a QA engineer against $0.00045 for a question. The time figures above are
-the author's estimate, not a measurement; to measure them: the same 10 real tasks (find the requirements, write a test
-case) done by hand and with the assistant, timed, and the drafts counted that a person approved without edits.
-
-**Tracked in production** (Prometheus metrics of task 4, no questions or personal data in the labels):
-- `agent_changes_total{outcome}`: test cases proposed / approved / rejected; the share approved says whether the
-  drafts are useful;
-- `agent_answers_total{dont_know}`: the share of "the documents do not say it", a gap in the corpus or the search;
-- `agent_http_request_duration_seconds`, `agent_cost_usd_total`: speed and cost per client;
-- the trace of each request (question masked) for a failure analysis.
-
-**Not measured yet:** the time saved for real users, and their own rating of an answer (no thumbs up / down in the
-chat).
 
 ## Architecture
 
@@ -133,20 +91,6 @@ flowchart TB
 | [task 4](task4-api/) API | the HTTP API (JSON and a stream), chat UI with login and roles, Redis cache and limits, guardrails, Docker, CI, benchmark and cost, traces, metrics, alerts, failover |
 
 Details of each block (code, tests): [architecture of task 4](task4-api/README.md#architecture-step-52).
-
-## What lies where
-- `task1-extraction/` - the extraction pipeline (`main.py`, `src/`), prompts, data splits, results of all experiments, `tests/`, `config.yaml`
-- `task2-rag/` - the `rag/` package (ingest, chunking, retrieval, answer, eval, prompts, llm), its data and labelled questions, `tests/`, `config.yaml`
-- `task3-agent/` - the agent (`main.py`, `agent/`, `tools/`), the TMS MCP server (`mcp_server/`), prompts, evaluation (`evals/`), `tests/`, `config.yaml`; it imports the search of `task2-rag/`
-- `task4-api/` - the API (`api/`) over the agent of `task3-agent/`, the benchmark (`bench/`), `Dockerfile`, `smoke.py`, `tests/`
-- `monitoring/` - Prometheus, the alert rules and their tests, Alertmanager and a stand-in receiver for task 4
-- `compose.yaml` - the API of task 4 and its Redis (`docker compose up --build`), plus Prometheus and Alertmanager with `--profile monitoring`; `.dockerignore` - what the image may contain
-- `requirements.txt` - parts 1 and 2 together (`pip install -r requirements.txt`); each part also has its own file
-- `.env` / `.env.example` - `OPENROUTER_API_KEY`; one file in the repository root is read by both parts (a `.env` inside a part wins)
-- `.github/workflows/api.yml` - CI on every push: the offline tests of tasks 3 and 4, the alert rules (`promtool`, `amtool`), then the Docker image built, started with Redis and smoke-checked (no secret, no model call)
-- `.github/workflows/eval.yml` - CI: tests of both parts and the evaluation of task 2 with failing thresholds (push, pull request; manual run adds the model answers and the judge, needs the secret `OPENROUTER_API_KEY`)
-- `CLAUDE.md` - instructions for the coding agent (Claude Code) that built most of tasks 3 and 4: how we work, commands, rules
-- `.gitignore` - generic patterns; each part has its own `.gitignore` for its generated files
 
 ## How to run
 
@@ -222,6 +166,53 @@ Tests (no network, no API key): in `task1-extraction/` run `python tests/test_re
 
 Data: the requirements documents come from the PURE dataset (public requirements documents), see the README of each part.
 
+## Why an LLM, RAG and an agent
+
+Each layer is there because the simpler one fails on the problem above; each is measured in its report.
+
+| option | what it gives | why it is not enough | evidence |
+|---|---|---|---|
+| keyword search (Ctrl+F, wiki search) | documents that share the words | the wording of a question and of a requirement differ; it returns documents, not the answer; it does not know which policy version is current | in task 2 the vector search alone ranks the right passage first in 7 of 15 questions; keyword search alone was not measured |
+| a chat model alone | fluent answers | it has not read the internal documents: it would invent a requirement or a number, with no source to check | - |
+| **RAG** (task 2) | search by meaning and by words (vectors + BM25), reranking, an answer only from the passages found, with a citation of each | one search and one answer: it cannot compare two versions in several steps, read the TMS or write a test case | search: recall@5 0.93, MRR 0.76 (vector alone 0.60); answers: 26/28 by deterministic checks, faithful 1.00 by a judge, 6/6 refusals where the documents do not say it, 6/6 version and look-alike traps; ~$0.45 per 1000 questions, ~1.1 s |
+| **agent** (task 3) | the model chooses tools: several searches, reading a passage, the TMS through MCP, proposing a test case | more expensive and less predictable than one RAG call, so every risky step is limited in code | 137/147 runs of 49 scenarios pass; writes 21/21, **0 actions without a person's approval**; 2.2 steps on average; $0.66 per 1000 requests. Fails: a very large request (budget 0/3), injection 12/15 (details in its report) |
+
+**What the model does not decide.** Safety and rules are code, not the prompt: a test case is written only after a
+person approves it, the requirement it cites must be one the agent read, the newest version of a document is marked by
+code, personal data is masked before the model, a role limits the documents and tools (task 4). The model writes
+text and chooses tools; the code decides what is allowed.
+
+**Why not fine-tuning.** The documents change (the remote work policy of 2023 was replaced in 2026) and every answer
+must point to its source. With RAG a new document is searchable after re-indexing, and the answer cites the passage;
+a fine-tuned model would need retraining and could not show where a fact comes from.
+
+## Usefulness metrics
+
+How we know the assistant helps, what is measured and what is only assumed.
+
+| metric | today, by hand | with the assistant | source |
+|---|---|---|---|
+| time to find the right requirements and their source | **hours** (author's estimate from QA work, not measured: open the right ones of 42 documents, ~5 000 words each, find the clauses, check which version is current) | **minutes**, with reading the cited passages; one answer takes 2.6 s median, first words after 1.6 s (p99 7.8 s) | benchmark of task 4: 22 questions x 3, `task4-api/REPORT.md` |
+| time to a test case | **about an hour** (author's estimate from QA work, not measured: find the requirement, write steps and an expected result) | **minutes**: a draft in 8.6-10.1 s (3 real runs), then a person reads, corrects and approves it | UI checks of task 4 |
+| answers that are right and cite the right source | - | 26/28 (RAG, deterministic checks); agent: 27/30 answerable, 11/12 version questions | reports of tasks 2 and 3 |
+| invented content | - | faithful 1.00 (judge); 0 invented refs in agent runs (a ref must come from a tool); 6/6 and 9/9 honest "the documents do not say it" | reports of tasks 2 and 3 |
+| changes without a person | - | **0** in 147 agent runs; a test case is written only after `approve` | report of task 3, code of task 4 |
+| cost | the time of a QA engineer, PM or developer | $0.45 per 1000 questions (model), upper limit $0.02 per request | benchmark of task 4 |
+
+The cost is not the question: an hour of a QA engineer against $0.00045 for a question. The time figures above are
+the author's estimate, not a measurement; to measure them: the same 10 real tasks (find the requirements, write a test
+case) done by hand and with the assistant, timed, and the drafts counted that a person approved without edits.
+
+**Tracked in production** (Prometheus metrics of task 4, no questions or personal data in the labels):
+- `agent_changes_total{outcome}`: test cases proposed / approved / rejected; the share approved says whether the
+  drafts are useful;
+- `agent_answers_total{dont_know}`: the share of "the documents do not say it", a gap in the corpus or the search;
+- `agent_http_request_duration_seconds`, `agent_cost_usd_total`: speed and cost per client;
+- the trace of each request (question masked) for a failure analysis.
+
+**Not measured yet:** the time saved for real users, and their own rating of an answer (no thumbs up / down in the
+chat).
+
 ## Limitations
 
 What does not work or is not covered; each is analysed in the report of its part. They stay in the results: no check
@@ -288,3 +279,28 @@ was weakened to make it pass.
   rejects each draft, as today. Needed: a background job per batch (the jobs of task 4), approval of many drafts in the
   chat UI, a check against test cases already in the TMS (no duplicates), limits on the size and cost of a batch, and
   its own tests and evaluation.
+
+## Parts of the repository
+
+Each homework is a folder with its own README, report, requirements and tests.
+
+| part | what it does | README | report |
+|---|---|---|---|
+| [`task1-extraction/`](task1-extraction/) | Homework 1: a language model extracts structured requirements from the text of a requirements document; comparison of models and prompts on a labelled set | [README](task1-extraction/README.md) | [REPORT](task1-extraction/REPORT.md) |
+| [`task2-rag/`](task2-rag/) | Homework 2: RAG over 42 requirements documents - ingestion, chunking, Chroma + BM25 + reranking, answers with citations, evaluation | [README](task2-rag/README.md) | [REPORT](task2-rag/REPORT.md) |
+| [`task3-agent/`](task3-agent/) | Homework 3: the RAG of task 2 as an agent - tool calling with limits, fault handling, human confirmation of changes, its own MCP server of a TMS (test management system) with access rules, evaluation on 49 test scenarios | [README](task3-agent/README.md) | [REPORT](task3-agent/REPORT.md) |
+| [`task4-api/`](task4-api/) | Homework 4: the agent of task 3 as a hardened HTTP API with a chat UI (login, streamed answers, test cases approved by a person) - FastAPI (JSON + SSE), API keys, Redis cache, rate limit and daily budget per key, background jobs, Docker + compose, CI; benchmark and cost; guardrails (personal data, prompt injection, human approval); tracing, Prometheus metrics and alerts; failover to a fallback model | [README](task4-api/README.md) | [REPORT](task4-api/REPORT.md) |
+
+### What lies where
+- `task1-extraction/` - the extraction pipeline (`main.py`, `src/`), prompts, data splits, results of all experiments, `tests/`, `config.yaml`
+- `task2-rag/` - the `rag/` package (ingest, chunking, retrieval, answer, eval, prompts, llm), its data and labelled questions, `tests/`, `config.yaml`
+- `task3-agent/` - the agent (`main.py`, `agent/`, `tools/`), the TMS MCP server (`mcp_server/`), prompts, evaluation (`evals/`), `tests/`, `config.yaml`; it imports the search of `task2-rag/`
+- `task4-api/` - the API (`api/`) over the agent of `task3-agent/`, the benchmark (`bench/`), `Dockerfile`, `smoke.py`, `tests/`
+- `monitoring/` - Prometheus, the alert rules and their tests, Alertmanager and a stand-in receiver for task 4
+- `compose.yaml` - the API of task 4 and its Redis (`docker compose up --build`), plus Prometheus and Alertmanager with `--profile monitoring`; `.dockerignore` - what the image may contain
+- `requirements.txt` - parts 1 and 2 together (`pip install -r requirements.txt`); each part also has its own file
+- `.env` / `.env.example` - `OPENROUTER_API_KEY`; one file in the repository root is read by both parts (a `.env` inside a part wins)
+- `.github/workflows/api.yml` - CI on every push: the offline tests of tasks 3 and 4, the alert rules (`promtool`, `amtool`), then the Docker image built, started with Redis and smoke-checked (no secret, no model call)
+- `.github/workflows/eval.yml` - CI: tests of both parts and the evaluation of task 2 with failing thresholds (push, pull request; manual run adds the model answers and the judge, needs the secret `OPENROUTER_API_KEY`)
+- `CLAUDE.md` - instructions for the coding agent (Claude Code) that built most of tasks 3 and 4: how we work, commands, rules
+- `.gitignore` - generic patterns; each part has its own `.gitignore` for its generated files
