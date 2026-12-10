@@ -1,6 +1,7 @@
 """Checks of the chat UI (api/ui/): the page and its two files are served without a key, with a strict CSP; nothing else
 of the disk is reachable; the page code never turns server text into HTML. No network, no model.
 python tests/test_ui.py"""
+import json
 import re
 import sys
 import tempfile
@@ -8,10 +9,32 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from fakes import ROOT, client_with
+from fakes import HEAD, ROOT, client_with
+
+from agent.llm import ChatResult, ToolCall
+from tools.tms import Tms
 
 FAILED = []
 UI = ROOT / "api" / "ui"
+ARGS = {"requirement_ref": "remote_work_policy#0001", "title": "Remote days limit",
+        "steps": ["Book 3 remote days", "Book a 4th day"], "expected": "The 4th remote day in a week is refused."}
+
+
+class Model:
+    """search -> propose a test case -> a final text."""
+    name = "m"
+
+    def __init__(self):
+        self.script = [ChatResult(None, tool_calls=[ToolCall("s", "search_corpus", '{"query": "remote days limit"}')]),
+                       ChatResult(None, tool_calls=[ToolCall("c", "create_test_ticket", json.dumps(ARGS))]),
+                       ChatResult("I proposed the test case.")]
+
+    def chat(self, messages, tools, timeout_s=None):
+        return self.script.pop(0)
+
+
+def rows(tms):
+    return tms._db.execute("SELECT * FROM test_cases").fetchall()
 
 
 def check(name, cond):
@@ -54,6 +77,32 @@ check("app.js: server text never becomes HTML (no innerHTML, outerHTML, insertAd
 check("app.js: talks only to this server (no http:// or https:// URL)", not re.search(r"https?://", code_only))
 check("app.js: the key is kept in sessionStorage, never localStorage or a cookie",
       "sessionStorage" in code_only and "localStorage" not in code_only and "document.cookie" not in code_only)
+
+check("app.js: approve/reject URLs are built from the change id (encodeURIComponent), not taken from server text",
+      "encodeURIComponent(ch.change_id)" in code_only and "approve_url" not in code_only and "reject_url" not in code_only)
+
+# --- what the page relies on: the `done` event of the stream carries the proposal; approve writes exactly it
+tmp = tempfile.mkdtemp()
+tms = Tms(Path(tmp) / "tms.db")
+app, c = client_with(Model(), tmp, changes_ttl=900, tms=tms)
+with c:
+    with c.stream("POST", "/v1/ask/stream", headers=HEAD,
+                  json={"question": "Create a test case for the remote days limit remote_work_policy#0001"}) as r:
+        text = "".join(r.iter_text())
+    done = [json.loads(b.split("data: ", 1)[1]) for b in text.split("\n\n") if b.startswith("event: done")]
+    pend = done[0]["pending_changes"] if done else []
+    check("stream: `done` has the proposed test case with its arguments; nothing written yet",
+          len(pend) == 1 and pend[0]["args"] == ARGS and rows(tms) == [])
+    answer = done[0]["answer"] if done else ""
+    check("the answer ends with the code's approval note in the form app.js cuts (head + every change id)",
+          bool(pend) and "Waiting for your approval" in answer and pend[0]["change_id"] in answer.split("Waiting for your approval")[-1]
+          and '"Waiting for your approval"' in code and '"Очікує вашого підтвердження"' in code)
+    if pend:
+        ok = c.post(f"/v1/changes/{pend[0]['change_id']}/approve", headers=HEAD).json()
+        check("the page's approve call writes it once: status done, a ticket, a receipt",
+              ok["status"] == "done" and ok["result"]["ticket"] and ok["receipt"] and len(rows(tms)) == 1)
+        again = c.post(f"/v1/changes/{pend[0]['change_id']}/approve", headers=HEAD)
+        check("a second click is 404 (the page says: expired or already used)", again.status_code == 404)
 
 print(f"\n{'FAILED: ' + str(len(FAILED)) if FAILED else 'all checks passed'}")
 sys.exit(1 if FAILED else 0)

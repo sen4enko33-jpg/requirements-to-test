@@ -108,10 +108,27 @@ input:focus, textarea:focus, button:focus-visible { outline: 2px solid var(--acc
 .step.ok::before { content: "✓ "; color: var(--ok); }
 .step.fail::before { content: "✕ "; color: var(--error); }
 .step.run::before { content: "… "; }
+.step.wait::before { content: "⏸ "; color: var(--warn); }
 
 .meta { font-size: 12.5px; color: var(--muted); }
 .notice { font-size: 13.5px; padding: 8px 12px; border-radius: 8px; background: var(--warn-bg); color: var(--warn); }
 .notice.err { color: var(--error); }
+
+.change { padding: 12px 14px; display: grid; gap: 10px; border-color: var(--accent); }
+.change-head { font-weight: 600; font-size: 14px; }
+.fields { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; margin: 0; }
+.fields dt { color: var(--muted); font-size: 13px; padding-top: 1px; }
+.fields dd { margin: 0; overflow-wrap: anywhere; }
+.steps-list { margin: 0; padding-left: 20px; }
+.preview { margin: 0; white-space: pre-wrap; font-size: 13px; }
+.actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.change-status { font-size: 14px; }
+.change-status.good { color: var(--ok); font-weight: 600; }
+.change-status.bad { color: var(--error); }
+@media (max-width: 600px) {
+  .fields { grid-template-columns: 1fr; gap: 2px; }
+  .fields dd { margin-bottom: 6px; }
+}
 
 .composer {
   display: flex; gap: 8px; align-items: flex-end;
@@ -122,6 +139,22 @@ input:focus, textarea:focus, button:focus-visible { outline: 2px solid var(--acc
 @media (max-width: 600px) {
   .topbar { padding: 8px 12px; }
   .messages { padding: 14px 12px; }
-  .composer { padding: 10px 12px; }
+  .change { padding: 12px 14px; display: grid; gap: 10px; border-color: var(--accent); }
+.change-head { font-weight: 600; font-size: 14px; }
+.fields { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; margin: 0; }
+.fields dt { color: var(--muted); font-size: 13px; padding-top: 1px; }
+.fields dd { margin: 0; overflow-wrap: anywhere; }
+.steps-list { margin: 0; padding-left: 20px; }
+.preview { margin: 0; white-space: pre-wrap; font-size: 13px; }
+.actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.change-status { font-size: 14px; }
+.change-status.good { color: var(--ok); font-weight: 600; }
+.change-status.bad { color: var(--error); }
+@media (max-width: 600px) {
+  .fields { grid-template-columns: 1fr; gap: 2px; }
+  .fields dd { margin-bottom: 6px; }
+}
+
+.composer { padding: 10px 12px; }
   #who-name { display: none; }
 }

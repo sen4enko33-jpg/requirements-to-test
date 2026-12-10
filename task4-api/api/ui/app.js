@@ -126,6 +126,21 @@ function renderAnswer(node, text) {
   if (last < text.length) node.appendChild(document.createTextNode(text.slice(last)));
 }
 
+// The answer of a request with proposed changes ends with a note written by the server's code (task3-agent/agent/loop.py,
+// pending_note) that lists every change id. The card below shows the same, so the note is cut here, but only when it
+// is that note: it names every proposed change id. The model's own text before it is kept.
+const APPROVAL_HEADS = ["Waiting for your approval", "Очікує вашого підтвердження"];
+function withoutApprovalNote(text, pending) {
+  if (!pending.length) return text;
+  for (const head of APPROVAL_HEADS) {
+    const at = text.lastIndexOf(head);
+    if (at < 0) continue;
+    const tail = text.slice(at);
+    if (pending.every((p) => tail.includes(p.change_id))) return text.slice(0, at).trimEnd();
+  }
+  return text;
+}
+
 function notice(box, text, isError) {
   box.appendChild(el("div", isError ? "notice err" : "notice", text));
 }
@@ -183,15 +198,18 @@ async function ask(question) {
       if (!live) bubble.textContent = "Working…";
     } else if (kind === "tool") {
       const chip = running[data.name] || steps.appendChild(el("span", "step", TOOL_LABELS[data.name] || data.name));
-      chip.className = "step " + (data.ok ? "ok" : "fail");
+      const waits = data.error_kind === "pending_confirmation";   // a proposed change: not a failure
+      chip.className = "step " + (data.ok ? "ok" : waits ? "wait" : "fail");
+      if (waits) chip.textContent = "test case awaits your approval";
       delete running[data.name];
     } else if (kind === "done") {
       finished = true;
       bubble.classList.remove("thinking");
-      renderAnswer(bubble, data.answer || "");
+      renderAnswer(bubble, withoutApprovalNote(data.answer || "", data.pending_changes || []));
       const note = STOP_NOTES[data.stop_reason];
       if (note && data.stop_reason !== "answered") notice(box, note);
       else if (data.complete === false) notice(box, "The answer may be partial.");
+      for (const ch of data.pending_changes || []) box.appendChild(changeCard(ch));
       box.appendChild(el("div", "meta", metaLine(data)));
     } else if (kind === "error") {
       finished = true;
@@ -234,6 +252,82 @@ async function ask(question) {
     setBusy(false);
     scrollDown();
   }
+}
+
+// --- a change the agent proposed (a test case): nothing is written until the person approves it here. The server runs
+// exactly the arguments shown on the card (api/changes.py); the id is single use, for this login only, 15 minutes.
+function changeCard(ch) {
+  const card = el("div", "change card");
+  const isTicket = ch.tool === "create_test_ticket";
+  const head = el("div", "change-head", isTicket ? "Proposed test case · not saved yet" : `Proposed change (${ch.tool}) · not done yet`);
+  card.appendChild(head);
+  const a = ch.args || {};
+  if (isTicket) {
+    const dl = el("dl", "fields");
+    const row = (name, value) => { dl.append(el("dt", null, name), value); };
+    const ref = el("dd");
+    ref.appendChild(el("span", "ref", String(a.requirement_ref || "")));
+    row("Requirement", ref);
+    row("Title", el("dd", null, String(a.title || "")));
+    const steps = el("ol", "steps-list");
+    for (const s of Array.isArray(a.steps) ? a.steps : []) steps.appendChild(el("li", null, String(s)));
+    const stepsDd = el("dd");
+    stepsDd.appendChild(steps);
+    row("Steps", stepsDd);
+    row("Expected", el("dd", null, String(a.expected || "")));
+    card.appendChild(dl);
+  } else {
+    card.appendChild(el("pre", "preview", ch.preview || JSON.stringify(a, null, 2)));
+  }
+  const until = new Date(ch.expires_at);
+  if (!isNaN(until)) {
+    card.appendChild(el("div", "meta", `Waits for your decision until ${until.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.`));
+  }
+  const actions = el("div", "actions");
+  const approve = el("button", "primary", isTicket ? "Approve and save" : "Approve");
+  const reject = el("button", "ghost", "Reject");
+  approve.type = reject.type = "button";
+  actions.append(approve, reject);
+  card.appendChild(actions);
+  const status = el("div", "change-status");
+  status.hidden = true;
+  card.appendChild(status);
+
+  const decide = async (verb) => {
+    approve.disabled = reject.disabled = true;
+    const say = (text, cls) => { status.className = "change-status " + (cls || ""); status.textContent = text; status.hidden = false; };
+    say(verb === "approve" ? "Saving…" : "Rejecting…");
+    try {
+      // the URL is built here from the id, not taken from the server's text
+      const r = await fetch(`/v1/changes/${encodeURIComponent(ch.change_id)}/${verb}`, {
+        method: "POST", headers: { "X-API-Key": session.key },
+      });
+      const body = await r.json().catch(() => ({}));
+      if (r.status === 401) { endSession("Your session has ended. Log in again."); return; }
+      if (r.status === 404) { say("This proposal expired or was already used. Ask for the test case again.", "bad"); actions.hidden = true; return; }
+      if (!r.ok) { say(errorText(r.status, body), "bad"); approve.disabled = reject.disabled = false; return; }
+      actions.hidden = true;
+      const ticket = body.result && body.result.ticket;
+      const texts = {
+        done: [`Saved in the TMS as ${ticket || "a new test case"}.`, "good"],
+        duplicate: [`This test case is already in the TMS${ticket ? " as " + ticket : ""}; nothing new was written.`, ""],
+        rejected: ["Rejected. Nothing was written.", ""],
+        failed: [`Not saved: ${body.error || "the TMS refused it"}.`, "bad"],
+        unknown: ["The TMS did not confirm the result. Check the TMS before trying again.", "bad"],
+      };
+      const [text, cls] = texts[body.status] || [`Status: ${body.status}`, ""];
+      say(text, cls);
+      const heads = { done: "Test case · saved", duplicate: "Test case · already in the TMS", rejected: "Proposed test case · rejected" };
+      if (isTicket && heads[body.status]) head.textContent = heads[body.status];
+      if (body.receipt) card.appendChild(el("div", "meta", body.receipt));
+    } catch (_) {
+      say("No connection to the server. The result is unknown: check the TMS before trying again.", "bad");
+    }
+    scrollDown();
+  };
+  approve.addEventListener("click", () => decide("approve"));
+  reject.addEventListener("click", () => decide("reject"));
+  return card;
 }
 
 function errorText(status, body) {
