@@ -13,6 +13,8 @@
   METRICS_PORT      the port of the Prometheus metrics (default 9100, not published by compose); 0 = off
   UI_USERS          users of the chat UI, username:hash pairs (api/users.py); a login gives a key for SESSION_TTL_S
   SESSION_TTL_S     how long the key of a login lives (default 28800 = 8 h)
+  POLICY_DOCS       comma-separated doc_ids the `policies` role may search (api/roles.py; default: the remote work
+                    policy 2026 and 2023 and its wiki page)
 """
 from __future__ import annotations
 
@@ -23,7 +25,8 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from .users import parse_users
+from .roles import DEFAULT_POLICY_DOCS
+from .users import parse_user_roles, parse_users
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = ROOT.parent
@@ -74,6 +77,8 @@ class Settings:
     metrics_port: int = 0                   # off unless set (from_env: 9100): the tests make many apps
     users: dict[str, str] = field(default_factory=dict)         # username -> password hash (api/users.py)
     session_ttl_s: int = 28800
+    user_roles: dict[str, str] = field(default_factory=dict)    # username -> role (api/roles.py); missing = product
+    policy_docs: tuple = DEFAULT_POLICY_DOCS
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -90,4 +95,7 @@ class Settings:
                    change_ttl_s=int(os.environ.get("CHANGE_TTL_S", 900)),
                    metrics_port=int(os.environ.get("METRICS_PORT", 9100)),
                    users=parse_users(os.environ.get("UI_USERS")),
-                   session_ttl_s=int(os.environ.get("SESSION_TTL_S", 28800)))
+                   session_ttl_s=int(os.environ.get("SESSION_TTL_S", 28800)),
+                   user_roles=parse_user_roles(os.environ.get("UI_USERS")),
+                   policy_docs=tuple(d.strip() for d in os.environ.get("POLICY_DOCS", "").split(",") if d.strip())
+                   or DEFAULT_POLICY_DOCS)

@@ -6,6 +6,13 @@
 
 const KEY_ITEM = "ra.key";
 const USER_ITEM = "ra.user";
+const ROLE_ITEM = "ra.role";
+// what each role sees (the limits themselves are in the server: api/roles.py)
+const ROLE_TEXT = {
+  product: { label: "requirements & test cases", title: "Ask about the requirements",
+             placeholder: "Ask a question or ask for a test case…" },
+  policies: { label: "company policies", title: "Ask about company policies", placeholder: "Ask about company policies…" },
+};
 const TOOL_LABELS = {
   search_corpus: "searching documents",
   get_passage: "reading a passage",
@@ -21,7 +28,7 @@ let controller = null;                                // AbortController of the 
 // --- storage (may throw in a private window: then the login lasts until reload)
 function store(k, v) { try { v == null ? sessionStorage.removeItem(k) : sessionStorage.setItem(k, v); } catch (_) {} }
 function load(k) { try { return sessionStorage.getItem(k); } catch (_) { return null; } }
-let session = { key: load(KEY_ITEM), user: load(USER_ITEM) };
+let session = { key: load(KEY_ITEM), user: load(USER_ITEM), role: load(ROLE_ITEM) || "product" };
 
 function el(tag, cls, text) {
   const n = document.createElement(tag);
@@ -34,14 +41,23 @@ function el(tag, cls, text) {
 function show(view) {
   $("login-view").hidden = view !== "login";
   $("chat-view").hidden = view !== "chat";
-  if (view === "chat") { $("who-name").textContent = session.user || ""; $("question").focus(); }
+  if (view === "chat") {
+    const r = ROLE_TEXT[session.role] || ROLE_TEXT.product;
+    $("who-name").textContent = session.user || "";
+    $("who-role").replaceChildren(document.createTextNode(session.role), el("span", "role-desc", ` · ${r.label}`));
+    $("who-role").title = `Your role: ${session.role} (${r.label})`;
+    $("question").placeholder = r.placeholder;
+    $("empty-title").textContent = r.title;
+    for (const b of document.querySelectorAll(".example")) b.hidden = !!b.dataset.role && b.dataset.role !== session.role;
+    $("question").focus();
+  }
   else { $("username").focus(); }
 }
 
 function endSession(message) {
   if (controller) controller.abort();
-  session = { key: null, user: null };
-  store(KEY_ITEM, null); store(USER_ITEM, null);
+  session = { key: null, user: null, role: "product" };
+  store(KEY_ITEM, null); store(USER_ITEM, null); store(ROLE_ITEM, null);
   $("password").value = "";
   setLoginError(message || "");
   show("login");
@@ -65,8 +81,8 @@ $("login-form").addEventListener("submit", async (e) => {
     });
     const body = await r.json().catch(() => ({}));
     if (r.ok) {
-      session = { key: body.api_key, user: body.username };
-      store(KEY_ITEM, session.key); store(USER_ITEM, session.user);
+      session = { key: body.api_key, user: body.username, role: body.role || "product" };
+      store(KEY_ITEM, session.key); store(USER_ITEM, session.user); store(ROLE_ITEM, session.role);
       $("password").value = "";
       show("chat");
     } else if (r.status === 401) {
@@ -317,6 +333,7 @@ function changeCard(ch) {
       });
       const body = await r.json().catch(() => ({}));
       if (r.status === 401) { endSession("Your session has ended. Log in again."); return; }
+      if (r.status === 403) { say("Your role cannot change the TMS.", "bad"); actions.hidden = true; return; }
       if (r.status === 404) { say("This proposal expired or was already used. Ask for the test case again.", "bad"); actions.hidden = true; return; }
       if (!r.ok) { say(errorText(r.status, body), "bad"); approve.disabled = reject.disabled = false; return; }
       actions.hidden = true;

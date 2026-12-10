@@ -40,6 +40,7 @@ from .schemas import (AskRequest, AskResponse, ChangeResult, ErrorResponse, JobA
                       LoginRequest, LoginResponse, PendingChange)
 from .settings import Settings
 from .sse import event_stream
+from .roles import may_write
 from .users import TOKEN_PREFIX, USER_PREFIX, TooManyAttempts, check_login
 from agent.trace import Trace  # noqa: E402 (api.runtime put task 3 on the path)
 
@@ -51,6 +52,10 @@ class Unauthorized(Exception):
 
 
 class NotFound(Exception):
+    pass
+
+
+class Forbidden(Exception):
     pass
 
 
@@ -96,6 +101,12 @@ def create_app(settings: Settings | None = None,
             raise RuntimeError("API_KEYS and UI_USERS are empty: no client could call the API (see .env.example)")
         app.state.settings = s
         app.state.runtime = await build(s)
+        rt = app.state.runtime
+        rt.user_roles, rt.policy_docs = dict(s.user_roles), tuple(s.policy_docs)
+        if "policies" in rt.user_roles.values():                 # a typo in POLICY_DOCS would leave them nothing
+            missing = [d for d in rt.policy_docs if d not in rt.corpus.documents]
+            if missing:
+                raise RuntimeError(f"POLICY_DOCS: unknown doc_ids {missing}")
         await app.state.runtime.jobs.recover()        # jobs cut by the last stop -> interrupted (api/jobs.py)
         metrics.BUDGET_DAILY.set(s.daily_budget_usd)
         served = metrics.serve(s.metrics_port) if s.metrics_port else None   # step 4.2: its own internal port
@@ -177,6 +188,10 @@ def create_app(settings: Settings | None = None,
             "detail": "the model service does not answer now (the main model and its fallback); try again later"},
             headers={"Retry-After": str(MODEL_RETRY_AFTER_S), **_rate_headers(request)})
 
+    @app.exception_handler(Forbidden)
+    async def _forbidden(request: Request, exc: Forbidden):
+        return JSONResponse(status_code=403, content={"error": "forbidden", "detail": str(exc)})
+
     @app.exception_handler(NotFound)
     async def _not_found(request: Request, exc: NotFound):
         return JSONResponse(status_code=404, content={"error": "not_found", "detail": str(exc)})
@@ -220,7 +235,8 @@ def create_app(settings: Settings | None = None,
         await rt.sessions.succeeded(body.username)
         key, ttl = await rt.sessions.create(body.username)
         log.info("login: %s%s", USER_PREFIX, body.username)
-        return LoginResponse(api_key=key, username=body.username, expires_in_s=ttl)
+        return LoginResponse(api_key=key, username=body.username, role=rt.role_of(USER_PREFIX + body.username),
+                             expires_in_s=ttl)
 
     @app.post("/auth/logout", status_code=204, responses={401: {"model": ErrorResponse}})
     async def logout(client_id: str = Depends(require_client), rt: Runtime = Depends(get_runtime),
@@ -311,6 +327,10 @@ def create_app(settings: Settings | None = None,
     NO_CHANGE = "no such change for this API key (unknown, expired, already approved or rejected)"
     CHANGE_ID = Path(pattern=changes.ID_PATTERN)
 
+    def _may_change(rt: Runtime, client_id: str) -> None:
+        if not may_write(rt.role_of(client_id)):
+            raise Forbidden("your role cannot change the TMS")      # api/roles.py: policies users only read
+
     def _store(rt: Runtime) -> changes.ChangeStore:
         if rt.changes.redis is None:
             raise ChangesUnavailable()                 # 503: without Redis no change was ever stored
@@ -331,6 +351,7 @@ def create_app(settings: Settings | None = None,
                              client_id: str = Depends(rate_limited), rt: Runtime = Depends(get_runtime)) -> ChangeResult:
         """Runs the change exactly as stored, without the model. Once: a second approval is 404. No model call, so the
         budget is not touched; the request counts against the rate of the key."""
+        _may_change(rt, client_id)
         rec = await _store(rt).take(change_id, client_id)
         if rec is None:
             raise NotFound(NO_CHANGE)
@@ -341,6 +362,7 @@ def create_app(settings: Settings | None = None,
               responses={404: {"model": ErrorResponse}, 503: {"model": ErrorResponse}})
     async def reject_change(change_id: str = CHANGE_ID, client_id: str = Depends(require_client),
                             rt: Runtime = Depends(get_runtime)) -> ChangeResult:
+        _may_change(rt, client_id)
         rec = await _store(rt).take(change_id, client_id)
         if rec is None:
             raise NotFound(NO_CHANGE)

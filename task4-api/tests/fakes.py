@@ -35,19 +35,21 @@ class FakeRetriever:
         return [{**CHUNKS[0], "score": 5.0}]
 
 
-def light_build(trace_dir, redis=None, retriever=None, limiter=None, jobs=None, changes_ttl=None, tms=None):
+def light_build(trace_dir, redis=None, retriever=None, limiter=None, jobs=None, changes_ttl=None, tms=None,
+                corpus=None):
     """redis: a function that makes the Redis client of the cache, called inside the app's event loop (fake_redis(server));
     None = no cache. retriever: replaces the fake search. limiter: a function -> Limiter, called inside the loop;
     None = generous limits on a fakeredis of their own (the tests of other features never hit them).
     jobs: a function(limiter) -> JobStore; None = jobs in the Redis of the limiter.
     changes_ttl: proposed changes kept this long in the Redis of the limiter (step 3.3); None = no store, changes
-    declined. tms: where create_test_ticket writes (a local Tms)."""
+    declined. tms: where create_test_ticket writes (a local Tms). corpus: (chunks, documents) instead of the one passage."""
     async def build(settings: Settings) -> Runtime:
-        corpus = Corpus(chunks=CHUNKS, documents=DOCS, retriever=retriever or FakeRetriever())
+        chunks, docs = corpus or (CHUNKS, DOCS)
+        corpus_ = Corpus(chunks=chunks, documents=docs, retriever=retriever or FakeRetriever())
         lim = limiter() if limiter else Limiter(fake_redis(fakeredis.FakeServer())(), per_minute=10_000, daily_usd=100.0,
                                                 reserve_usd=0.02)
         cfg = {**load_config(), "prefetch": {"enabled": False}}   # the scripted models expect only their own calls
-        return Runtime(cfg, corpus, "system prompt", Limits(max_steps=5, request_timeout_s=30, tool_timeout_s=5),
+        return Runtime(cfg, corpus_, "system prompt", Limits(max_steps=5, request_timeout_s=30, tool_timeout_s=5),
                        Path(trace_dir), model=None, tms=None, mcp=None,
                        cache=AnswerCache(redis() if redis else None, 600), limiter=lim,
                        jobs=jobs(lim) if jobs else JobStore(lim.redis),
@@ -62,8 +64,10 @@ def fake_redis(server):
 
 
 def client_with(model, trace_dir, redis=None, retriever=None, limiter=None, jobs=None, changes_ttl=None, tms=None,
-                users=None, session_ttl_s=28800, **kw):
-    app = create_app(Settings(api_keys={KEY: "qa-team", KEY2: "ci"}, users=users or {}, session_ttl_s=session_ttl_s),
-                     build=light_build(trace_dir, redis, retriever, limiter, jobs, changes_ttl, tms))
+                users=None, session_ttl_s=28800, user_roles=None, policy_docs=None, corpus=None, **kw):
+    extra = {"policy_docs": tuple(policy_docs)} if policy_docs else {}
+    app = create_app(Settings(api_keys={KEY: "qa-team", KEY2: "ci"}, users=users or {}, session_ttl_s=session_ttl_s,
+                              user_roles=user_roles or {}, **extra),
+                     build=light_build(trace_dir, redis, retriever, limiter, jobs, changes_ttl, tms, corpus))
     app.dependency_overrides[get_model] = lambda: model
     return app, TestClient(app, **kw)

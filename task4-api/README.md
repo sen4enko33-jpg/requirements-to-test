@@ -166,6 +166,29 @@ retaken after Markdown was formatted):
 the whole question); the history is gone after a reload; the model's text may repeat the test case that the card shows; the page is in English, like the documents (questions in
 Ukrainian work).
 
+## Roles
+
+Every user of `UI_USERS` has a role (`api/roles.py`, `tests/test_roles_api.py`); the chat shows it next to the name.
+
+| role | for | documents | tools of the model | test cases |
+|---|---|---|---|---|
+| `product` (default) | QA engineers, product managers, developers | all | all: corpus, TMS, `create_test_ticket` | proposed, then approved by a person |
+| `policies` | everyone else in the company | only `POLICY_DOCS` (default: the remote work policy 2026 and 2023 and its wiki page) | `search_corpus`, `get_passage`, `list_documents` | none; approve and reject are 403 |
+
+A role is given in `UI_USERS` as `name:role:hash` (`name:hash` = `product`); the hash command takes it:
+`python3 -m api.users hash anna policies`. Keys of `API_KEYS` (CI, scripts) are `product`.
+
+It is enforced in code, not asked of the model:
+- the tools of a request are built for its role; a `policies` request does not even offer the model a TMS tool;
+- its search, passages and list of documents see only the allowed documents (`ScopedCorpus`): the search ranks among
+  them (a `doc_id` list filter of task 2), the prefetch too; another document is "unknown doc_id" / "unknown ref",
+  the same as one that does not exist;
+- the role is part of the cache key, so a `policies` user never gets an answer made from other documents;
+- a typo in `POLICY_DOCS` stops the start when a `policies` user exists; the trace has the role of every request.
+
+**Not covered:** two fixed roles, no editing in the UI (edit `.env`); the system prompt is the same for both roles, so
+a `policies` user who asks for a test case gets the model's own refusal, worded by the model.
+
 ## Endpoints
 
 | method | path | what |

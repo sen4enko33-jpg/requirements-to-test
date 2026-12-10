@@ -132,11 +132,12 @@ class LoginRequest(BaseModel):
 class LoginResponse(BaseModel):
     api_key: str = Field(description="Send it as X-API-Key on /v1; it works until expires_in_s or POST /auth/logout.")
     username: str
+    role: str = Field(description="product: requirements and test cases; policies: company policies only (api/roles.py)")
     expires_in_s: int
 
 
 class ErrorResponse(BaseModel):
-    error: Literal["unauthorized", "validation_error", "rate_limited", "budget_exceeded", "limits_unavailable",
+    error: Literal["unauthorized", "forbidden", "validation_error", "rate_limited", "budget_exceeded", "limits_unavailable",
                    "not_found", "changes_unavailable", "model_unavailable", "internal_error"]
     detail: str | list
     retry_after_s: int | None = None

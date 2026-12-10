@@ -1,8 +1,9 @@
 """Users of the chat UI: a username and a password -> a temporary API key (a session) that works on every /v1 route.
 
-  UI_USERS        comma-separated username:hash pairs; the hash is made by
-                  python3 -m api.users hash <username>        (from task4-api/; asks the password twice, prints the pair;
+  UI_USERS        comma-separated username:hash or username:role:hash entries; the line is made by
+                  python3 -m api.users hash <username> [role]   (from task4-api/; asks the password twice, prints it;
                   with a pipe it reads the password from the first line of stdin)
+                  role (api/roles.py): product (default: requirements + test cases) or policies (company policies only)
   SESSION_TTL_S   how long the key of a login lives (default 28800 = 8 h)
 
 Only a hash of the password is kept (PBKDF2-SHA256, 600 000 iterations, a random salt), in a form without "$" so that
@@ -59,25 +60,42 @@ def check_login(users: dict[str, str], username: str, password: str) -> bool:
     return ok and stored is not None
 
 
-def parse_users(text: str | None) -> dict[str, str]:
-    """"alice:pbkdf2_sha256:...,bob:..." -> {username: hash}. A bad name, a hash in another form or a repeated name is a
-    configuration error (the server does not start), never a user who silently cannot log in."""
-    users: dict[str, str] = {}
+def parse_user_entries(text: str | None) -> dict[str, tuple[str, str]]:
+    """"alice:pbkdf2_sha256:...,bob:policies:pbkdf2_sha256:..." -> {username: (role, hash)}; no role = product.
+    A bad name, an unknown role, a hash in another form or a repeated name is a configuration error (the server does not
+    start), never a user who silently cannot log in or gets other rights than meant."""
+    from .roles import DEFAULT_ROLE, ROLES
+    users: dict[str, tuple[str, str]] = {}
     for pair in (text or "").split(","):
         pair = pair.strip()
         if not pair:
             continue
-        name, _, stored = pair.partition(":")
+        name, _, rest = pair.partition(":")
         name = name.strip()
         if not NAME_RE.match(name):
             raise ValueError(f"UI_USERS: {name!r} is not a username (a-z, 0-9, '_', '.', '-'; up to 32)")
-        parts = stored.strip().split(":")
+        parts = rest.strip().split(":")
+        role = DEFAULT_ROLE
+        if len(parts) == 5:
+            role, parts = parts[0], parts[1:]
+            if role not in ROLES:
+                raise ValueError(f"UI_USERS: the role {role!r} of {name!r} is not one of {', '.join(ROLES)}")
         if len(parts) != 4 or parts[0] != ALGO or not parts[1].isdigit():
             raise ValueError(f"UI_USERS: the hash of {name!r} is not one made by `python3 -m api.users hash`")
         if name in users:
             raise ValueError(f"UI_USERS: {name!r} is listed twice")
-        users[name] = stored.strip()
+        users[name] = (role, ":".join(parts))
     return users
+
+
+def parse_users(text: str | None) -> dict[str, str]:
+    """{username: hash} of UI_USERS (parse_user_entries)."""
+    return {n: h for n, (_, h) in parse_user_entries(text).items()}
+
+
+def parse_user_roles(text: str | None) -> dict[str, str]:
+    """{username: role} of UI_USERS (parse_user_entries)."""
+    return {n: r for n, (r, _) in parse_user_entries(text).items()}
 
 
 def _sha(text: str) -> str:
@@ -133,10 +151,15 @@ class SessionStore:
 
 def main(argv: list[str]) -> int:
     import getpass
-    if len(argv) != 3 or argv[1] != "hash":
-        print("usage: python3 -m api.users hash <username>   -> prints username:hash for UI_USERS in .env")
+    from .roles import DEFAULT_ROLE, ROLES
+    if len(argv) not in (3, 4) or argv[1] != "hash":
+        print(f"usage: python3 -m api.users hash <username> [{'|'.join(ROLES)}]   -> prints the entry for UI_USERS in .env")
         return 2
     name = argv[2]
+    role = argv[3] if len(argv) == 4 else DEFAULT_ROLE
+    if role not in ROLES:
+        print(f"{role!r} is not a role: {', '.join(ROLES)}")
+        return 2
     if not NAME_RE.match(name):
         print(f"{name!r} is not a username (a-z, 0-9, '_', '.', '-'; up to 32)")
         return 2
@@ -152,7 +175,7 @@ def main(argv: list[str]) -> int:
     if again != pw:
         print("the passwords differ")
         return 2
-    print(f"{name}:{hash_password(pw)}")
+    print(f"{name}:{hash_password(pw)}" if role == DEFAULT_ROLE else f"{name}:{role}:{hash_password(pw)}")
     return 0
 
 

@@ -25,6 +25,7 @@ from .limits import Limiter
 from . import logs, metrics
 from .schemas import AskResponse, PendingChange, ToolCallInfo, Usage
 from .settings import Settings, import_task3
+from .roles import DEFAULT_POLICY_DOCS, DEFAULT_ROLE, ROLES, ScopedCorpus
 from .users import SessionStore
 
 TASK3 = import_task3()
@@ -38,8 +39,9 @@ from agent.loop import AgentResult, arun_agent  # noqa: E402
 from agent.trace import Trace  # noqa: E402
 from tools.build import build_registry  # noqa: E402
 from tools.corpus import Corpus  # noqa: E402
+from tools.corpus_tools import make_corpus_tools  # noqa: E402
 from tools.mcp_tools import McpTmsStore, mcp_tools, open_server  # noqa: E402
-from tools.registry import ToolRegistry  # noqa: E402
+from tools.registry import RetryPolicy, ToolRegistry  # noqa: E402
 from tools.session import Session  # noqa: E402
 from tools.tms import Tms  # noqa: E402
 
@@ -69,6 +71,18 @@ class Runtime:
     sessions: SessionStore = field(default_factory=lambda: SessionStore(None))   # keys of UI logins (api/users.py)
     ticket_store: Any = None              # where create_test_ticket writes; None = the TMS MCP server (tests: a local Tms)
     closers: list = field(default_factory=list)
+    user_roles: dict = field(default_factory=dict)        # username -> role of UI_USERS (api/roles.py)
+    policy_docs: tuple = DEFAULT_POLICY_DOCS              # the documents of the `policies` role
+
+    def role_of(self, client_id: str) -> str:
+        """user:<name> -> the role of that user in UI_USERS; a key of API_KEYS -> product (CI, scripts)."""
+        if client_id.startswith("user:"):
+            return self.user_roles.get(client_id[5:], DEFAULT_ROLE)
+        return DEFAULT_ROLE
+
+    @cached_property
+    def policy_corpus(self) -> ScopedCorpus:
+        return ScopedCorpus(self.corpus, self.policy_docs)
 
     @property
     def prefetch_k(self) -> int | None:
@@ -89,15 +103,23 @@ class Runtime:
             h.update(self.corpus.chunks[cid].get("text", "").encode("utf-8"))
         return h.hexdigest()
 
-    def fingerprint(self, tools: ToolRegistry, model) -> dict:
-        """Everything an answer depends on besides the question (api/cache.py)."""
+    def fingerprint(self, tools: ToolRegistry, model, role: str = DEFAULT_ROLE) -> dict:
+        """Everything an answer depends on besides the question (api/cache.py). The role: users of another role search
+        other documents, so they never share a cached answer."""
         m = self.cfg.get("model", {})
-        return {"model": getattr(model, "name", "?"), "temperature": m.get("temperature"), "max_tokens": m.get("max_tokens"),
-                "prompt_version": self.prompt_version, "prompt": sha(self.system_prompt), "tools": sha(tools.schemas()),
-                "corpus": self.corpus_version, "limits": vars(self.limits), "prefetch": self.prefetch_k}
+        fp = {"model": getattr(model, "name", "?"), "temperature": m.get("temperature"), "max_tokens": m.get("max_tokens"),
+              "prompt_version": self.prompt_version, "prompt": sha(self.system_prompt), "tools": sha(tools.schemas()),
+              "corpus": self.corpus_version, "limits": vars(self.limits), "prefetch": self.prefetch_k}
+        if role != DEFAULT_ROLE:
+            fp["role"] = role
+        return fp
 
-    def tools(self, session: Session) -> ToolRegistry:
-        """The tools of one request, bound to its session. Test cases are written only through the MCP server."""
+    def tools(self, session: Session, role: str = DEFAULT_ROLE) -> ToolRegistry:
+        """The tools of one request, bound to its session. Test cases are written only through the MCP server.
+        A role limited to some documents (api/roles.py) gets only the read tools of the corpus, over those documents."""
+        if ROLES[role]["docs"] == "policy":
+            return ToolRegistry(make_corpus_tools(self.policy_corpus, session=session),
+                                RetryPolicy.from_config(self.cfg.get("tool_retry")))
         hidden = (self.cfg.get("mcp", {}).get("tms") or {}).get("hidden", ())
         return build_registry(self.cfg, self.corpus, self.tms, session, quiet=True,
                               extra_tools=mcp_tools(self.mcp, hidden) if self.mcp else [],
@@ -196,13 +218,14 @@ async def answer(rt: Runtime, model, question: str, client_id: str, on_event=Non
 async def _answer(rt: Runtime, model, question: str, client_id: str, on_event, trace: Trace, found, guard_s: float,
                   job_id: str | None) -> AskResponse:
     session = Session(run_id=trace.run_id, request=question)
-    tools = rt.tools(session)
-    trace.log("api", client_id=client_id, prompt_version=rt.prompt_version, stream=on_event is not None, job_id=job_id,
-              guard_s=guard_s)
+    role = rt.role_of(client_id)
+    tools = rt.tools(session, role)
+    trace.log("api", client_id=client_id, role=role, prompt_version=rt.prompt_version, stream=on_event is not None,
+              job_id=job_id, guard_s=guard_s)
     if found:
         trace.log("guardrail", kind="pii", where="api", found=dict(found))
     use_cache = rt.cache.redis is not None and may_use_cache(question)
-    key = cache_key(question, rt.fingerprint(tools, model)) if use_cache else None
+    key = cache_key(question, rt.fingerprint(tools, model, role)) if use_cache else None
     if key is not None:
         hit = await rt.cache.get(key)
         if hit is not None:
@@ -240,7 +263,7 @@ async def run_question(rt: Runtime, model, question: str, client_id: str, on_eve
         trace = Trace(rt.trace_dir)
         trace.log("api", client_id=client_id, prompt_version=rt.prompt_version, stream=on_event is not None)
     session = session or Session(run_id=trace.run_id, request=question)
-    tools = tools or rt.tools(session)
+    tools = tools or rt.tools(session, rt.role_of(client_id))
     if on_event is not None:
         await on_event("start", {"run_id": trace.run_id, "model": getattr(model, "name", "?"),
                                  "prompt_version": rt.prompt_version, "cached": False})

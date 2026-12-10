@@ -31,19 +31,22 @@
       <div class="brand">Requirements Assistant</div>
       <div class="who">
         <span id="who-name" class="muted"></span>
+        <span id="who-role" class="role"></span>
         <button id="logout-btn" type="button" class="ghost">Log out</button>
       </div>
     </header>
 
     <section id="messages" class="messages" aria-live="polite">
       <div id="empty" class="empty">
-        <h2>Ask about the requirements</h2>
+        <h2 id="empty-title">Ask about the requirements</h2>
         <p class="muted">Answers cite the documents they come from. Each question is answered on its own: the assistant
           does not remember earlier messages.</p>
         <div class="examples">
+          <button type="button" class="example" data-role="product">What availability must the internet service provider guarantee for the E-Store?</button>
+          <button type="button" class="example" data-role="product">Create a test case for the remote work policy requirement on the maximum number of remote days per week</button>
           <button type="button" class="example">How many days a week are employees allowed to work from home?</button>
-          <button type="button" class="example">What availability must the internet service provider guarantee for the E-Store?</button>
-          <button type="button" class="example">Create a test case for the remote work policy requirement on the maximum number of remote days per week</button>
+          <button type="button" class="example" data-role="policies">Who approves remote work?</button>
+          <button type="button" class="example" data-role="policies">How quickly must a missing company laptop be reported?</button>
         </div>
       </div>
     </section>

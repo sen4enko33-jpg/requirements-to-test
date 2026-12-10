@@ -31,8 +31,9 @@ manual and each can pick the wrong version.
 | requirements and test cases | QA engineers, product managers, developers | requirements documents of the products (SRS) | find and compare requirements; QA drafts test cases and approves them into the TMS |
 | company policies | everyone else in the company | internal policies and wiki pages (here: the remote work policy of 2023 and 2026) | ask about the rules ("how many remote days?", "who approves it?") and get the current version with its source |
 
-Today both modes work in the one chat over one corpus, and every user may ask for a test case. Separating them in
-code (a role per user: which documents they search, whether they may propose test cases) is not done yet.
+Each user of the chat has a role that the code enforces, not the prompt ([roles](task4-api/README.md#roles)):
+`product` searches every document and may propose test cases; `policies` searches only the policy documents, gets
+no TMS tool and cannot approve a change (403). The role is shown next to the name in the chat.
 
 **What the system does.** One chat ([task 4](task4-api/README.md#chat-ui)) for all these people: a question in plain
 words gets an answer with the documents it comes from (and the old version named when there are two); "I don't know"
