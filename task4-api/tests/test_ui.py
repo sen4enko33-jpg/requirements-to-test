@@ -3,6 +3,8 @@ of the disk is reachable; the page code never turns server text into HTML. No ne
 python tests/test_ui.py"""
 import json
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -56,6 +58,8 @@ with c:
     check("the page: nosniff, no referrer, no framing",
           page.headers.get("x-content-type-options") == "nosniff" and page.headers.get("referrer-policy") == "no-referrer"
           and page.headers.get("x-frame-options") == "DENY")
+    md = c.get("/ui/md.js")
+    check("md.js: 200 as JavaScript", md.status_code == 200 and md.headers["content-type"].startswith("text/javascript"))
     js, css = c.get("/ui/app.js"), c.get("/ui/style.css")
     check("app.js and style.css: 200 with their types and the same headers",
           js.status_code == 200 and js.headers["content-type"].startswith("text/javascript")
@@ -67,7 +71,7 @@ with c:
     check("the page is not in the OpenAPI schema", "/ui/{name}" not in c.get("/openapi.json").json()["paths"])
 
 # the code of the page (the CSP is the second line of defence; these are the first)
-html, code = (UI / "index.html").read_text(), (UI / "app.js").read_text()
+html, code = (UI / "index.html").read_text(), (UI / "app.js").read_text() + (UI / "md.js").read_text()
 code_only = re.sub(r"//[^\n]*", "", code)                       # comments may name what is not used
 check("index.html: no inline script, no inline style, no outside URL",
       not re.search(r"<script(?![^>]*\bsrc=)", html) and " style=" not in html and "<style" not in html
@@ -80,6 +84,38 @@ check("app.js: the key is kept in sessionStorage, never localStorage or a cookie
 
 check("app.js: approve/reject URLs are built from the change id (encodeURIComponent), not taken from server text",
       "encodeURIComponent(ch.change_id)" in code_only and "approve_url" not in code_only and "reject_url" not in code_only)
+
+# --- md.js: the Markdown of the model -> plain data (run in node; app.js only builds text nodes from it)
+MD_CASES = r"""
+const {parse} = require(process.argv[1]);
+const out = {
+  bold: parse("**Steps:** do it"),
+  lists: parse("Intro\n- a\n- **b**\n\n2. two\n3. three"),
+  html: parse("<script>alert(1)</script> **<img src=x onerror=alert(1)>** `<b>`"),
+  ref: parse("Two days [remote_work_policy#0002]."),
+  head: parse("### Expected\ntext\n\n\n"),
+};
+console.log(JSON.stringify(out));
+"""
+node = shutil.which("node")
+if node is None:
+    print("skip md.js checks: node is not installed")
+else:
+    run = subprocess.run([node, "-e", MD_CASES, str(UI / "md.js")], capture_output=True, text=True)
+    out = json.loads(run.stdout or "{}")
+    texts = json.dumps(out)
+    check("md.js: **bold** is a bold part, the rest text",
+          out.get("bold") == [{"t": "p", "parts": [{"t": "b", "v": "Steps:"}, {"t": "text", "v": " do it"}]}])
+    lists = out.get("lists", [])
+    check("md.js: '- ' items make one bulleted list, '2. ' a numbered one starting at 2, bold inside an item",
+          [b["t"] for b in lists] == ["p", "ul", "gap", "ol"] and len(lists[1]["items"]) == 2
+          and lists[1]["items"][1] == [{"t": "b", "v": "b"}] and lists[3]["start"] == 2 and len(lists[3]["items"]) == 2)
+    check("md.js: HTML stays text (a <script>, an <img onerror> in bold, a tag in code), nothing becomes a tag",
+          out.get("html") == [{"t": "p", "parts": [{"t": "text", "v": "<script>alert(1)</script> "},
+                                                   {"t": "b", "v": "<img src=x onerror=alert(1)>"},
+                                                   {"t": "text", "v": " "}, {"t": "code", "v": "<b>"}]}])
+    check("md.js: a citation is its own part", {"t": "ref", "v": "remote_work_policy#0002"} in out.get("ref", [{}])[0].get("parts", []))
+    check("md.js: a heading, and no trailing empty blocks", [b["t"] for b in out.get("head", [])] == ["h", "p"])
 
 # --- what the page relies on: the `done` event of the stream carries the proposal; approve writes exactly it
 tmp = tempfile.mkdtemp()

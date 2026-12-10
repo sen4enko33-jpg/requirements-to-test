@@ -60,11 +60,12 @@ class ChangesUnavailable(Exception):
 
 MODEL_RETRY_AFTER_S = 30
 
-# The chat UI: three files, served as they are. The CSP lets the page load only its own script and style and talk only
+# The chat UI: four files, served as they are. The CSP lets the page load only its own script and style and talk only
 # to this server; no inline script, no outside source, no framing. With the page writing server text only as text
 # (api/ui/app.js), a document with an injected <script> cannot run anything in the browser.
 UI_DIR = FsPath(__file__).resolve().parent / "ui"
-UI_FILES = {"app.js": "text/javascript; charset=utf-8", "style.css": "text/css; charset=utf-8"}
+UI_FILES = {"app.js": "text/javascript; charset=utf-8", "md.js": "text/javascript; charset=utf-8",
+            "style.css": "text/css; charset=utf-8"}
 UI_HEADERS = {
     "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
                                "img-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",

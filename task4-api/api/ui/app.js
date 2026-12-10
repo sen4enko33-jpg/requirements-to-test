@@ -6,7 +6,6 @@
 
 const KEY_ITEM = "ra.key";
 const USER_ITEM = "ra.user";
-const REF = /\[([A-Za-z0-9_.-]+#\d{4})\]/g;          // a citation in an answer: [doc_id#0001] (task3-agent/agent/loop.py)
 const TOOL_LABELS = {
   search_corpus: "searching documents",
   get_passage: "reading a passage",
@@ -112,18 +111,32 @@ function scrollDown() {
   m.scrollTop = m.scrollHeight;
 }
 
-// Text with citations shown as chips; everything goes in as text nodes.
+// The answer as paragraphs, lists, bold and code (api/ui/md.js parses, this builds); every piece goes in as text.
 function renderAnswer(node, text) {
   node.replaceChildren();
-  let last = 0;
-  for (const m of text.matchAll(REF)) {
-    if (m.index > last) node.appendChild(document.createTextNode(text.slice(last, m.index)));
-    const chip = el("span", "ref", m[1].split("#")[0]);
-    chip.title = m[1];
-    node.appendChild(chip);
-    last = m.index + m[0].length;
+  const fill = (parent, parts) => {
+    for (const p of parts) {
+      if (p.t === "b") parent.appendChild(el("strong", null, p.v));
+      else if (p.t === "code") parent.appendChild(el("code", null, p.v));
+      else if (p.t === "ref") {
+        const chip = el("span", "ref", p.v.split("#")[0]);
+        chip.title = p.v;
+        parent.appendChild(chip);
+      } else parent.appendChild(document.createTextNode(p.v));
+    }
+    return parent;
+  };
+  for (const b of RA_MD.parse(text)) {
+    if (b.t === "gap") node.appendChild(el("div", "gap"));
+    else if (b.t === "h") node.appendChild(fill(el("div", "h"), b.parts));
+    else if (b.t === "p") node.appendChild(fill(el("div", "p"), b.parts));
+    else {
+      const list = el(b.t);
+      if (b.t === "ol" && b.start > 1) list.start = b.start;
+      for (const item of b.items) list.appendChild(fill(el("li"), item));
+      node.appendChild(list);
+    }
   }
-  if (last < text.length) node.appendChild(document.createTextNode(text.slice(last)));
 }
 
 // The answer of a request with proposed changes ends with a note written by the server's code (task3-agent/agent/loop.py,

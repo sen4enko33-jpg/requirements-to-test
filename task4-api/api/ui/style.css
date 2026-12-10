@@ -95,7 +95,15 @@ input:focus, textarea:focus, button:focus-visible { outline: 2px solid var(--acc
 .msg.user { align-items: flex-end; }
 .bubble { padding: 10px 14px; border-radius: 12px; white-space: pre-wrap; overflow-wrap: anywhere; max-width: 100%; }
 .msg.user .bubble { background: var(--user-bg); }
-.msg.bot .bubble { background: var(--panel); border: 1px solid var(--border); }
+.msg.bot .bubble { background: var(--panel); border: 1px solid var(--border); white-space: normal; }
+.msg.bot .bubble .p, .msg.bot .bubble .h, .msg.bot .bubble li { white-space: pre-wrap; }
+.msg.bot .bubble .h { font-weight: 600; margin-top: 2px; }
+.msg.bot .bubble .gap { height: 8px; }
+.msg.bot .bubble ul, .msg.bot .bubble ol { margin: 2px 0; padding-left: 22px; }
+.msg.bot .bubble code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px;
+  background: var(--chip); padding: 0 4px; border-radius: 4px;
+}
 .bubble.thinking { color: var(--muted); }
 .ref {
   display: inline-block; padding: 0 6px; margin: 0 1px; border-radius: 6px;

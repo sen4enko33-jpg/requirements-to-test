@@ -155,13 +155,14 @@ Checked in Docker on the real model (`openai/gpt-4o-mini`, 2026-12-10; three req
 **Safety of the page** (`tests/test_ui.py`):
 - Text from the server (answers, documents, errors) goes on the page only as text, never as HTML: a `<script>` or an
   instruction hidden in a document is shown, not run.
-- A strict CSP: the page loads only its own `app.js` and `style.css` and talks only to this server; no inline script,
-  no framing (`frame-ancestors 'none'`), no referrer. `/ui/` serves only those two files.
+- A strict CSP: the page loads only its own `md.js`, `app.js` and `style.css` and talks only to this server; no inline
+  script, no framing (`frame-ancestors 'none'`), no referrer. `/ui/` serves only those three files.
 - The approve and reject URLs are built by the page from the change id, not taken from the server's text.
+- The model's Markdown (`**bold**`, `` `code` ``, `- ` and `1. ` lists, `#` headings) is parsed into plain data
+  (`api/ui/md.js`) and built from text nodes; no HTML is ever parsed, so an `<img onerror>` in bold stays text.
 
 **Not covered:** every message is answered on its own (the API keeps no conversation, so "and for the E-Store?" needs
-the whole question); the history is gone after a reload; Markdown of the model (`**bold**`) is shown as typed, not
-formatted (seen on the real model); the model's text may repeat the test case that the card shows; the page is in English, like the documents (questions in
+the whole question); the history is gone after a reload; the model's text may repeat the test case that the card shows; the page is in English, like the documents (questions in
 Ukrainian work).
 
 ## Endpoints
