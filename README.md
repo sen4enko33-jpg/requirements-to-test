@@ -87,3 +87,16 @@ Tests (no network, no API key): in `task1-extraction/` run `python tests/test_re
 `python tests/test_prompt_defs.py`; in `task2-rag/`, `task3-agent/` and `task4-api/` run every `tests/test_*.py`.
 
 Data: the requirements documents come from the PURE dataset (public requirements documents), see the README of each part.
+
+## Limitations
+
+- **One corpus for every role.** Requirements and policies live in one index; the `policies` role is separated from
+  the rest by a filter in code (`task4-api/api/roles.py`: search, passages, list of documents and prefetch see only
+  `POLICY_DOCS`; the role is in the cache key; tested in `tests/test_roles_api.py`). This is enough here: the policy
+  is company-wide, the SRS are product documents, and a product user needs both (a policy is a source of
+  requirements too). It is one line of defence, though: a bug in the filter would show other documents, so
+  confidential documents (salaries, HR cases, contracts) would need an index of their own per access level, where
+  other data is not even present. `POLICY_DOCS` is a hand-kept list: a new policy is invisible to the `policies` role
+  until it is added (fails closed), and a wrong entry would expose a document. The next step would be an access label
+  per document in the corpus manifest (e.g. `audience: policies`) read by the filter, and per-document access rights
+  instead of two fixed roles when there are many documents and roles.
