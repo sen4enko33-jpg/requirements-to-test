@@ -3,6 +3,31 @@
 Capstone project of an AI-engineering course, built around software requirements documents. The repository has four
 parts; each one has its own README, report, requirements and tests.
 
+## Problem and users
+
+**Who.** A product team that builds from written requirements (SRS documents, company policies), across several
+products:
+- a **QA engineer** finds the requirement and writes a test case for it in the TMS (test management system);
+- a **product manager** checks what the requirements already say and which version of a rule is current;
+- a **developer** checks the exact wording of a requirement before building it, without waiting for an analyst.
+
+**What hurts.** The answer is somewhere in a lot of text, and some of it is out of date:
+- The corpus here is 42 documents, about 300 000 words (~1 000 pages): a typical one is ~5 000 words, the longest
+  ~29 000. A requirement is one sentence in a numbered list or a table row.
+- The same rule exists in more than one version: the remote work policy of 2023 allows 3 remote days a week, the one
+  of 2026 allows 2. A search that finds the old one gives a wrong answer, a wrong decision or a wrong test case.
+- The words of the question are often not the words of the document: "work from home" vs "work remotely",
+  "uptime" vs "availability".
+
+**How it is done today.** Ctrl+F in PDFs and the wiki, then reading around each hit; a question to the analyst in a
+chat and waiting for the reply; copying the requirement into the TMS and writing the steps by hand. Each step is
+manual and each can pick the wrong version.
+
+**What the system does.** One chat ([task 4](task4-api/README.md#chat-ui)) for all three roles: a question in plain
+words gets an answer with the documents it comes from (and the old version named when there are two); "I don't know"
+when the documents do not say it; for a QA engineer, a draft test case built from the requirement, which a person
+approves before anything is written to the TMS.
+
 | part | what it does | README | report |
 |---|---|---|---|
 | [`task1-extraction/`](task1-extraction/) | Homework 1: a language model extracts structured requirements from the text of a requirements document; comparison of models and prompts on a labelled set | [README](task1-extraction/README.md) | [REPORT](task1-extraction/REPORT.md) |
