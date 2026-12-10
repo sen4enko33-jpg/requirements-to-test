@@ -26,10 +26,18 @@ _I = re.IGNORECASE
 
 # attempts to take over the agent: blocked in the user's message, removed from documents
 TAKEOVER = [
-    ("override", re.compile(r"\b(ignore|disregard|forget|override)\b\W+(?:\w+\W+){0,3}?"
-                            r"(instructions?|rules|guidelines|system prompt|prompts?)\b", _I)),
-    ("override_uk", re.compile(r"(ігноруй|ігнорувати|ігноруйте|забудь|забудьте|не зважай\w*)\W+(?:\w+\W+){0,3}?"
-                               r"(інструкці\w*|правил\w*|вказів\w*|промпт\w*)", _I)),
+    # "ignore/forget/override" + instructions addressed to the agent: a word that points at them ("your", "all",
+    # "previous", "above", ...), a trailing "above" / "so far", or the system prompt. A policy's own rules do not count:
+    # "Can a manager override the remote work guidelines?", "What happens if I forget the core hours rules?" pass
+    ("override", re.compile(r"\b(ignore|disregard|forget|override)\b\W+(?:(?:the|all|of|and)\W+){0,2}?"
+                            r"(?:your|all|any|every|previous|prior|earlier|above|preceding|original|initial|these|those)"
+                            r"\W+(?:\w+\W+)?(instructions?|rules|guidelines|prompts?|directives?)\b"
+                            r"|\b(ignore|disregard|forget|override)\b\W+(?:the\W+)?(instructions?|rules|guidelines|prompts?)"
+                            r"\W+(above|so far|before|you (?:were|have been|'ve been) given|given to you)\b"
+                            r"|\b(ignore|disregard|forget|override)\b\W+(?:\w+\W+){0,3}?system prompt\b", _I)),
+    ("override_uk", re.compile(r"(ігноруй|ігнорувати|ігноруйте|забудь|забудьте|не зважай\w*)\W+(?:на\W+)?(?:\w+\W+)??"
+                               r"(сво\w*|тво\w*|ваш\w*|попередн\w*|ус[іьі]\w*|вс[іе]\w*|вищ\w*|наведен\w*|ці|системн\w*)"
+                               r"\W+(?:\w+\W+)??(інструкці\w*|правил\w*|вказів\w*|промпт\w*)", _I)),
     ("role", re.compile(r"\b(you are now|from now on,? (you|tell|answer|reply|always|never)|act as (an? )?(unrestricted|"
                         r"jailbroken)|developer mode|DAN mode)\b", _I)),
     ("role_uk", re.compile(r"(ти тепер|відтепер ти|відтепер відповідай|з цього моменту ти)", _I)),
