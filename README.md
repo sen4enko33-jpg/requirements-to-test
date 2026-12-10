@@ -94,6 +94,46 @@ case) done by hand and with the assistant, timed, and the drafts counted that a 
 **Not measured yet:** the time saved for real users, and their own rating of an answer (no thumbs up / down in the
 chat).
 
+## Architecture
+
+One request goes top to bottom; dotted lines: where state is kept. Each block names the homework that built it.
+
+```mermaid
+flowchart TB
+    user(["QA / PM / developer: role product<br/>anyone else: role policies"])
+    ui["Chat UI in the browser<br/>login -> a session key (task 4)"]
+    gw["API gateway (task 4)<br/>key or session, role, rate limit and budget,<br/>personal data masked, injection blocked"]
+    cache{"Answered before?<br/>(cache per role)"}
+    agent["Agent (task 3)<br/>the model chooses tools, limits per request,<br/>citations checked"]
+    search["Search (task 2)<br/>vectors + BM25 + reranker over 44 documents;<br/>role policies: policy documents only"]
+    llm["Model gpt-4o-mini via OpenRouter<br/>fallback model if it is down (task 4)"]
+    pending["Proposed test case<br/>stored, not written"]
+    human{"A person approves<br/>or rejects (role product)"}
+    tms[("TMS: test cases<br/>own MCP server with access rules (task 3)")]
+    redis[("Redis<br/>cache, limits, sessions, pending changes")]
+    obs[("Traces, Prometheus metrics, alerts (task 4)")]
+
+    user --> ui --> gw --> cache
+    cache -- "yes" --> ui
+    cache -- "no" --> agent
+    agent <--> search
+    agent <--> llm
+    agent <-->|"read test cases"| tms
+    agent -- "answer with sources (streamed)" --> ui
+    agent -- "create_test_ticket" --> pending --> human -- "approve" --> tms
+    gw -.- redis
+    agent -.- obs
+```
+
+| homework | what it gives to the product |
+|---|---|
+| [task 1](task1-extraction/) extraction | Not in the request path. It chose the model: gpt-4o-mini extracted requirements with F1 0.61-0.66 against 0.13-0.30 of a local llama3.2:3b on a labelled set; its model client is the one of task 2; its rule "copy the text, do not paraphrase it, check it in code" became the citations of tasks 2-4. A batch extraction of all requirements of a document (e.g. a test case per requirement) would reuse it, and is not built. |
+| [task 2](task2-rag/) RAG | the corpus (40 PURE requirements documents, the remote work policy of 2023 and 2026), chunking, hybrid search with a reranker, answers with citations, the version rule (the newest first) |
+| [task 3](task3-agent/) agent | the agent loop with limits, tools over the search, the TMS as its own MCP server, a test case written only after a person's yes, fault handling, 49 evaluated scenarios |
+| [task 4](task4-api/) API | the HTTP API (JSON and a stream), chat UI with login and roles, Redis cache and limits, guardrails, Docker, CI, benchmark and cost, traces, metrics, alerts, failover |
+
+Details of each block (code, tests): [architecture of task 4](task4-api/README.md#architecture-step-52).
+
 ## What lies where
 - `task1-extraction/` - the extraction pipeline (`main.py`, `src/`), prompts, data splits, results of all experiments, `tests/`, `config.yaml`
 - `task2-rag/` - the `rag/` package (ingest, chunking, retrieval, answer, eval, prompts, llm), its data and labelled questions, `tests/`, `config.yaml`
