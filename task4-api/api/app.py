@@ -7,9 +7,11 @@
   GET  /v1/changes/{id}          a change the agent proposed (pending_changes of an answer), as it will run
   POST /v1/changes/{id}/approve  the person approves: the code runs exactly the stored arguments (api/changes.py)
   POST /v1/changes/{id}/reject   the person refuses: the change is dropped, nothing is written
+  POST /auth/login     {"username", "password"} -> a temporary API key of that user (api/users.py)
+  POST /auth/logout    the key of a login stops working
   GET  /health         is the server ready (no key needed)
 
-Every /v1 request needs the header X-API-Key (settings: API_KEYS) and is counted against the limits of its key
+Every /v1 request needs the header X-API-Key (settings: API_KEYS, or the key of a login) and is counted against the limits of its key
 (api/limits.py: requests per minute, USD per day -> 429 with Retry-After; Redis down -> 503). A request that does not
 match the schema gets 422, never 500; an unexpected error gets 500 without details (they go to the server log).
 
@@ -33,9 +35,10 @@ from .jobs import run_job
 from .limits import LimitExceeded, LimitsUnavailable
 from .runtime import Runtime, answer, build_runtime
 from .schemas import (AskRequest, AskResponse, ChangeResult, ErrorResponse, JobAccepted, JobRequest, JobStatus,
-                      PendingChange)
+                      LoginRequest, LoginResponse, PendingChange)
 from .settings import Settings
 from .sse import event_stream
+from .users import TOKEN_PREFIX, USER_PREFIX, TooManyAttempts, check_login
 from agent.trace import Trace  # noqa: E402 (api.runtime put task 3 on the path)
 
 log = logging.getLogger("api")
@@ -72,8 +75,8 @@ def create_app(settings: Settings | None = None,
     async def lifespan(app: FastAPI):
         logs.install()                                   # the server log is masked too (api/logs.py, step 3.1)
         s = settings or Settings.from_env()
-        if not s.api_keys:
-            raise RuntimeError("API_KEYS is empty: no client could call the API (see .env.example)")
+        if not s.api_keys and not s.users:
+            raise RuntimeError("API_KEYS and UI_USERS are empty: no client could call the API (see .env.example)")
         app.state.settings = s
         app.state.runtime = await build(s)
         await app.state.runtime.jobs.recover()        # jobs cut by the last stop -> interrupted (api/jobs.py)
@@ -137,6 +140,13 @@ def create_app(settings: Settings | None = None,
                                                       "detail": "the limits of API keys cannot be checked now; try later"},
                             headers={"Retry-After": "30"})
 
+    @app.exception_handler(TooManyAttempts)
+    async def _too_many_logins(request: Request, exc: TooManyAttempts):
+        metrics.LIMITED.labels("login").inc()
+        return JSONResponse(status_code=429, content={"error": "rate_limited", "retry_after_s": exc.retry_after_s,
+                                                      "detail": "too many failed logins for this username; try later"},
+                            headers={"Retry-After": str(exc.retry_after_s)})
+
     @app.exception_handler(ChangesUnavailable)
     async def _no_changes(request: Request, exc: ChangesUnavailable):
         return JSONResponse(status_code=503, content={"error": "changes_unavailable",
@@ -165,6 +175,33 @@ def create_app(settings: Settings | None = None,
         return {"status": "ok", "model": getattr(rt.model, "name", None), "prompt_version": rt.prompt_version,
                 "tms_mcp": rt.mcp is not None, "cache": rt.cache.redis is not None,
                 "limits": rt.limiter.redis is not None, "prefetch": rt.prefetch_k}
+
+    @app.post("/auth/login", response_model=LoginResponse,
+              responses={429: {"model": ErrorResponse}, 503: {"model": ErrorResponse}})
+    async def login(body: LoginRequest, rt: Runtime = Depends(get_runtime)) -> LoginResponse:
+        """A user of the chat UI (UI_USERS) -> a temporary API key. A wrong password and an unknown user are the same 401;
+        after LOGIN_ATTEMPTS failures of a username in 15 min it gets 429. The password is never logged or stored."""
+        users = app.state.settings.users
+        if rt.sessions.redis is None:
+            raise LimitsUnavailable("Redis is not connected")       # 503: no keys of logins, no counters of failures
+        await rt.sessions.check_attempts(body.username)
+        # PBKDF2 takes ~0.3 s of CPU: in a thread, so the other requests are not held
+        if not await asyncio.to_thread(check_login, users, body.username, body.password):
+            await rt.sessions.failed(body.username)
+            log.info("login failed")                                  # no name: it may be a mistyped password
+            raise Unauthorized("wrong username or password")
+        await rt.sessions.succeeded(body.username)
+        key, ttl = await rt.sessions.create(body.username)
+        log.info("login: %s%s", USER_PREFIX, body.username)
+        return LoginResponse(api_key=key, username=body.username, expires_in_s=ttl)
+
+    @app.post("/auth/logout", status_code=204, responses={401: {"model": ErrorResponse}})
+    async def logout(client_id: str = Depends(require_client), rt: Runtime = Depends(get_runtime),
+                     x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> Response:
+        """The key of a login stops working at once; a key of API_KEYS is not changed (it lives in the settings)."""
+        if client_id.startswith(USER_PREFIX):
+            await rt.sessions.drop(x_api_key)
+        return Response(status_code=204)
 
     @app.post("/v1/ask", response_model=AskResponse,
               responses={429: {"model": ErrorResponse},
@@ -296,14 +333,22 @@ def get_model(rt: Runtime = Depends(get_runtime)):
     return rt.model
 
 
-def require_client(request: Request, x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> str:
-    """-> the client_id of the key. Compared in constant time against every known key."""
+async def require_client(request: Request, x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> str:
+    """-> the client_id of the key: a key of API_KEYS (compared in constant time against every one), or the key of a
+    login (api/users.py) -> user:<name>. A login key without Redis cannot be checked: 503, never a guess."""
     if not x_api_key:
         raise Unauthorized("missing X-API-Key header")
     found = None
     for key, client_id in request.app.state.settings.api_keys.items():
         if hmac.compare_digest(key.encode(), x_api_key.encode()):
             found = client_id
+    if found is None and x_api_key.startswith(TOKEN_PREFIX) and len(x_api_key) <= 128:
+        sessions = request.app.state.runtime.sessions
+        if sessions.redis is None:
+            raise LimitsUnavailable("Redis is not connected")
+        name = await sessions.user_of(x_api_key)
+        if name is not None and name in request.app.state.settings.users:   # a user removed from UI_USERS: key is dead
+            found = USER_PREFIX + name
     if found is None:
         raise Unauthorized("unknown API key")
     return found

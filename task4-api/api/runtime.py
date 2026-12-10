@@ -25,6 +25,7 @@ from .limits import Limiter
 from . import logs, metrics
 from .schemas import AskResponse, PendingChange, ToolCallInfo, Usage
 from .settings import Settings, import_task3
+from .users import SessionStore
 
 TASK3 = import_task3()
 log = logging.getLogger("api")
@@ -65,6 +66,7 @@ class Runtime:
     limiter: Limiter = field(default_factory=lambda: Limiter(None))   # no Redis: limited requests get 503
     jobs: JobStore = field(default_factory=lambda: JobStore(None))    # background jobs (api/jobs.py); no Redis: 503
     changes: ChangeStore = field(default_factory=lambda: ChangeStore(None))   # proposed changes (api/changes.py)
+    sessions: SessionStore = field(default_factory=lambda: SessionStore(None))   # keys of UI logins (api/users.py)
     ticket_store: Any = None              # where create_test_ticket writes; None = the TMS MCP server (tests: a local Tms)
     closers: list = field(default_factory=list)
 
@@ -133,6 +135,7 @@ async def build_runtime(settings: Settings) -> Runtime:
     rt.limiter = Limiter(redis, settings.rate_per_minute, settings.daily_budget_usd, rt.limits.max_cost_usd)
     rt.jobs = JobStore(redis)
     rt.changes = ChangeStore(redis, settings.change_ttl_s)
+    rt.sessions = SessionStore(redis, settings.session_ttl_s)
     await asyncio.to_thread(lambda: rt.corpus_version)                # hash the passages once, before the first request
     rt.closers = [client.close, tms.close] + ([lambda: asyncio.to_thread(mcp.close)] if mcp else []) + (
         [redis.aclose] if redis is not None else [])

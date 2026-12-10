@@ -29,6 +29,7 @@ from prometheus_client import (CollectorRegistry, Counter, Gauge, Histogram, dis
                                start_http_server)
 
 from .settings import import_task3
+from .users import USER_PREFIX
 
 import_task3()
 from agent.answers import is_dont_know  # noqa: E402
@@ -90,6 +91,11 @@ def route_of(request) -> str:
     return getattr(route, "path", None) or "unmatched"
 
 
+def client_label(client_id: str) -> str:
+    """The client_id as a label: users of the chat UI (user:<name>) are one label, `users`, so no name is a label."""
+    return "users" if client_id.startswith(USER_PREFIX) else client_id
+
+
 def record_trace(events: list[dict], client_id: str | None) -> None:
     """The metrics of one request of the agent, from the events of its trace."""
     for e in events:
@@ -105,7 +111,7 @@ def record_trace(events: list[dict], client_id: str | None) -> None:
             TOKENS.labels("out").inc(e.get("tokens_out") or 0)
             TOKENS.labels("cached").inc(e.get("tokens_cached") or 0)
             if client_id:
-                COST.labels(client_id).inc(e.get("cost_usd") or 0.0)
+                COST.labels(client_label(client_id)).inc(e.get("cost_usd") or 0.0)
         elif ev == "tool":
             TOOL_CALLS.labels(e.get("name") or "?", "ok" if e.get("ok") else (e.get("error_kind") or "error")).inc()
             for stage, s in (e.get("stages") or {}).items():
@@ -120,7 +126,7 @@ def record_trace(events: list[dict], client_id: str | None) -> None:
             reason = e.get("stop_reason") or "?"
             if reason == "approved":
                 continue                                    # an approval is counted by changes(), not as an answer
-            ANSWERS.labels(client_id or "?", reason, str(bool(e.get("cached"))).lower(),
+            ANSWERS.labels(client_label(client_id) if client_id else "?", reason, str(bool(e.get("cached"))).lower(),
                            str(reason == "answered" and is_dont_know(e.get("answer"))).lower()).inc()
 
 
@@ -131,6 +137,8 @@ def change_decided(status: str) -> None:
 
 async def observe_budget(limiter, client_id: str) -> None:
     try:
+        if client_id.startswith(USER_PREFIX):
+            return                                      # per user it would carry the name; total is in COST
         BUDGET_SPENT.labels(client_id).set(await limiter.spent_today(client_id))
     except Exception:                                   # noqa: BLE001 - a metric must never fail a request
         pass

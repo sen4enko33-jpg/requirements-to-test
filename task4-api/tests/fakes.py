@@ -16,6 +16,7 @@ from api.jobs import JobStore
 from api.limits import Limiter
 from api.runtime import Runtime, load_config
 from api.settings import Settings
+from api.users import SessionStore
 
 from agent.limits import Limits
 from tools.corpus import Corpus
@@ -51,7 +52,7 @@ def light_build(trace_dir, redis=None, retriever=None, limiter=None, jobs=None, 
                        cache=AnswerCache(redis() if redis else None, 600), limiter=lim,
                        jobs=jobs(lim) if jobs else JobStore(lim.redis),
                        changes=ChangeStore(lim.redis, changes_ttl) if changes_ttl else ChangeStore(None),
-                       ticket_store=tms)
+                       ticket_store=tms, sessions=SessionStore(lim.redis, settings.session_ttl_s))
     return build
 
 
@@ -60,8 +61,9 @@ def fake_redis(server):
     return lambda: fakeredis.FakeAsyncRedis(server=server)
 
 
-def client_with(model, trace_dir, redis=None, retriever=None, limiter=None, jobs=None, changes_ttl=None, tms=None, **kw):
-    app = create_app(Settings(api_keys={KEY: "qa-team", KEY2: "ci"}),
+def client_with(model, trace_dir, redis=None, retriever=None, limiter=None, jobs=None, changes_ttl=None, tms=None,
+                users=None, session_ttl_s=28800, **kw):
+    app = create_app(Settings(api_keys={KEY: "qa-team", KEY2: "ci"}, users=users or {}, session_ttl_s=session_ttl_s),
                      build=light_build(trace_dir, redis, retriever, limiter, jobs, changes_ttl, tms))
     app.dependency_overrides[get_model] = lambda: model
     return app, TestClient(app, **kw)

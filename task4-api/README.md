@@ -100,6 +100,8 @@ OpenAPI: `/docs`, `/openapi.json`.
 | GET | `/v1/changes/{id}` | a change the agent proposed, exactly as it will run |
 | POST | `/v1/changes/{id}/approve` | runs the stored arguments, no model -> result + receipt |
 | POST | `/v1/changes/{id}/reject` | drops the change |
+| POST | `/auth/login` | `{"username", "password"}` of `UI_USERS` -> a temporary API key (see [login](#login-of-the-chat-ui)) |
+| POST | `/auth/logout` | the key of a login stops working (204) |
 
 Errors are JSON `{error, detail}`: 401 `unauthorized` (no or unknown key), 404 `not_found` (unknown, expired after
 7 days or another key's job), 422 `validation_error` (bad body: no/blank/>2000 chars question, unknown field, not JSON;
@@ -399,6 +401,29 @@ content send the data out. Our agent has all three, so each is narrowed in code:
 - The provider gets the masked text; masking is by detectors, so an unknown name or format passes; IPs are not masked.
 - The TMS team comes from configuration, not a verified token (stdio MCP server started by the API).
 
+## Login of the chat UI
+
+People log in with a username and a password; the login gives a **temporary API key** that works on every `/v1` route
+like a key of `API_KEYS` (`api/users.py`, `tests/test_login_api.py`).
+
+```bash
+cd task4-api && python3 -m api.users hash alice       # asks the password twice -> alice:pbkdf2_sha256:600000:...
+# .env: UI_USERS=alice:pbkdf2_sha256:600000:...,bob:...   (only hashes; restart the API)
+curl -s localhost:8040/auth/login -H 'Content-Type: application/json' -d '{"username": "alice", "password": "..."}'
+# -> {"api_key": "s_...", "username": "alice", "expires_in_s": 28800}
+```
+
+- **Passwords**: only a PBKDF2-SHA256 hash (600 000 iterations, random salt) in `.env`; checked in a thread, compared
+  in constant time. Wrong password and unknown user: the same 401, the same time (a dummy hash is checked).
+- **Guessing**: 5 failed logins of a username in 15 min -> 429 with `Retry-After`, even for the right password; a
+  successful login resets the count. The counter key is a hash of the name (a password typed as a name is not stored).
+- **The key**: 32 random bytes, `SESSION_TTL_S` (8 h); Redis keeps only its SHA-256. `POST /auth/logout` ends it at
+  once; a user removed from `UI_USERS` loses every key. Without Redis login and these keys get 503.
+- **Limits per user**: a login is the client `user:<name>`, so the rate and the daily budget count per user across
+  logins. Metrics show all users as one `client_id="users"` (no names in labels); the trace and the log have the name.
+- **Not covered**: the limit of failures is per name, so someone can lock a user out for 15 min by guessing; no
+  password change in the UI (edit `.env`); keys of `API_KEYS` (CI, scripts, the benchmark) work as before.
+
 ## How it works
 
 - **Async**: the agent loop is a coroutine (`arun_agent`) on `AsyncOpenAI`; tools (Chroma, SQLite, MCP) run in threads,
@@ -406,7 +431,7 @@ content send the data out. Our agent has all three, so each is narrowed in code:
 - **Made once** in the lifespan (`api/runtime.py`): the OpenAI client, the corpus and search models, the TMS MCP
   connection. **Per request**: the session (passages seen), the tools bound to it, the trace (with `client_id`).
 - **API keys**: `API_KEYS=client_id:key,...`, at least 16 characters, compared in constant time; the `.env.example`
-  placeholder is refused; no keys -> no start.
+  placeholder is refused; no keys and no `UI_USERS` -> no start. Keys of logins: [login](#login-of-the-chat-ui).
 - Without Redis a change cannot be stored and is declined (`not_confirmed`).
 - The model is a FastAPI dependency (`get_model`), replaced in tests by `app.dependency_overrides`.
 

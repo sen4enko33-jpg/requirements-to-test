@@ -122,6 +122,19 @@ class ChangeResult(BaseModel):
     run_id: str | None = Field(None, description="Id of the trace of the approval.")
 
 
+class LoginRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    username: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=1, max_length=256)
+
+
+class LoginResponse(BaseModel):
+    api_key: str = Field(description="Send it as X-API-Key on /v1; it works until expires_in_s or POST /auth/logout.")
+    username: str
+    expires_in_s: int
+
+
 class ErrorResponse(BaseModel):
     error: Literal["unauthorized", "validation_error", "rate_limited", "budget_exceeded", "limits_unavailable",
                    "not_found", "changes_unavailable", "model_unavailable", "internal_error"]

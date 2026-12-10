@@ -11,6 +11,8 @@
   DAILY_BUDGET_USD  money per API key per UTC day (default 1.0)
   CHANGE_TTL_S      how long a proposed change waits for the person's approval (default 900 = 15 min)
   METRICS_PORT      the port of the Prometheus metrics (default 9100, not published by compose); 0 = off
+  UI_USERS          users of the chat UI, username:hash pairs (api/users.py); a login gives a key for SESSION_TTL_S
+  SESSION_TTL_S     how long the key of a login lives (default 28800 = 8 h)
 """
 from __future__ import annotations
 
@@ -20,6 +22,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from dotenv import load_dotenv
+
+from .users import parse_users
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = ROOT.parent
@@ -68,6 +72,8 @@ class Settings:
     daily_budget_usd: float = 1.0
     change_ttl_s: int = 900
     metrics_port: int = 0                   # off unless set (from_env: 9100): the tests make many apps
+    users: dict[str, str] = field(default_factory=dict)         # username -> password hash (api/users.py)
+    session_ttl_s: int = 28800
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -82,4 +88,6 @@ class Settings:
                    rate_per_minute=int(os.environ.get("RATE_LIMIT_PER_MINUTE", 20)),
                    daily_budget_usd=float(os.environ.get("DAILY_BUDGET_USD", 1.0)),
                    change_ttl_s=int(os.environ.get("CHANGE_TTL_S", 900)),
-                   metrics_port=int(os.environ.get("METRICS_PORT", 9100)))
+                   metrics_port=int(os.environ.get("METRICS_PORT", 9100)),
+                   users=parse_users(os.environ.get("UI_USERS")),
+                   session_ttl_s=int(os.environ.get("SESSION_TTL_S", 28800)))
