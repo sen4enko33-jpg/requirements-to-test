@@ -37,6 +37,10 @@ One command per part, from its folder (needs `OPENROUTER_API_KEY` in `.env` for 
     cp .env.example .env        # OPENROUTER_API_KEY=..., API_KEYS=my-client:<python3 -c "import secrets; print(secrets.token_hex(16))">
     docker compose up --build   # or: make up;  then  curl localhost:8040/health  (task4-api/README.md has the requests)
 
+Users of the chat UI log in with a password; `.env` keeps only its hash (`UI_USERS`). Add one with
+`cd task4-api && python3 -m api.users hash <name>` and paste the printed line into `.env`; steps in
+[task4-api/README.md](task4-api/README.md#add-a-user-of-the-chat-ui).
+
 From the repository root `make run` runs parts 1-3 (`make run1`, `make run2`, `make run3` one of them;
 `make run3 Q="your question"` asks the agent of task 3 anything; `make up` / `make down` the API of task 4;
 `make test` all tests).

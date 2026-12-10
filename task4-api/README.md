@@ -65,6 +65,35 @@ python3 -c "import secrets; print(secrets.token_hex(16))"
 docker compose up --build          # or: make up
 ```
 
+### Add a user of the chat UI
+
+A person logs in with a username and a password. `.env` keeps only a **hash** of the password, never the password
+itself: `.env` is also visible through `docker inspect`, backups and screenshots, and a hash cannot be turned back into
+the password. Any Python 3, nothing to install:
+
+1. Make the line for `.env` (the password is asked twice and not shown; at least 8 characters):
+
+   ```bash
+   cd task4-api && python3 -m api.users hash alice
+   # -> alice:pbkdf2_sha256:600000:9c1f...:4be0...
+   ```
+
+2. Put that line into `.env` in the repository root; several users are separated by commas:
+
+   ```
+   UI_USERS=alice:pbkdf2_sha256:600000:9c1f...:4be0...,bob:pbkdf2_sha256:600000:...
+   ```
+
+3. Restart the API so it reads `.env` again: `docker compose up -d api`.
+4. Log in (the chat UI does this for you) -> an API key for 8 hours:
+
+   ```bash
+   curl -s localhost:8040/auth/login -H 'Content-Type: application/json' -d '{"username": "alice", "password": "..."}'
+   ```
+
+To change a password, make a new line for the same name and replace the old one; to remove a user, delete the line
+(their keys stop working at once after the restart). How the login is protected: [login](#login-of-the-chat-ui).
+
 - Containers: `api` (port 8040) and `redis` (inside the compose network only, append-only file, so limits and jobs
   survive its restart). Volumes: `tms`, `traces`, `redis`; `docker compose down -v` deletes them.
 - The image (`task4-api/Dockerfile`, non-root) holds the corpus, the search and the agent; the embedding model, the
