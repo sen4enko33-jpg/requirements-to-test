@@ -5,11 +5,12 @@ parts; each one has its own README, report, requirements and tests.
 
 ## Problem and users
 
-**Who.** A product team that builds from written requirements (SRS documents, company policies), across several
-products:
+**Who.** The product team that builds from written requirements (SRS documents) of several products, and the rest
+of the company that works by written policies:
 - a **QA engineer** finds the requirement and writes a test case for it in the TMS (test management system);
 - a **product manager** checks what the requirements already say and which version of a rule is current;
-- a **developer** checks the exact wording of a requirement before building it, without waiting for an analyst.
+- a **developer** checks the exact wording of a requirement before building it, without waiting for an analyst;
+- **anyone else in the company** asks about internal policies (remote work, equipment, security rules).
 
 **What hurts.** The answer is somewhere in a lot of text, and some of it is out of date:
 - The corpus here is 42 documents, about 300 000 words (~1 000 pages): a typical one is ~5 000 words, the longest
@@ -23,7 +24,17 @@ products:
 chat and waiting for the reply; copying the requirement into the TMS and writing the steps by hand. Each step is
 manual and each can pick the wrong version.
 
-**What the system does.** One chat ([task 4](task4-api/README.md#chat-ui)) for all three roles: a question in plain
+**Two ways to use it.** The same assistant serves two groups of people:
+
+| mode | who | documents | what they do |
+|---|---|---|---|
+| requirements and test cases | QA engineers, product managers, developers | requirements documents of the products (SRS) | find and compare requirements; QA drafts test cases and approves them into the TMS |
+| company policies | everyone else in the company | internal policies and wiki pages (here: the remote work policy of 2023 and 2026) | ask about the rules ("how many remote days?", "who approves it?") and get the current version with its source |
+
+Today both modes work in the one chat over one corpus, and every user may ask for a test case. Separating them in
+code (a role per user: which documents they search, whether they may propose test cases) is not done yet.
+
+**What the system does.** One chat ([task 4](task4-api/README.md#chat-ui)) for all these people: a question in plain
 words gets an answer with the documents it comes from (and the old version named when there are two); "I don't know"
 when the documents do not say it; for a QA engineer, a draft test case built from the requirement, which a person
 approves before anything is written to the TMS.
